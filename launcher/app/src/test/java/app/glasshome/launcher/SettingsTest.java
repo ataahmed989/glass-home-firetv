@@ -22,6 +22,8 @@ import android.graphics.Bitmap;
 import android.provider.Settings;
 
 import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -34,7 +36,12 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
 
+import app.glasshome.launcher.ContinueWatchingTest.FakeFirePlayer;
 import app.glasshome.launcher.HomeActivity.Zone;
 
 /**
@@ -46,6 +53,16 @@ import app.glasshome.launcher.HomeActivity.Zone;
 @LooperMode(LooperMode.Mode.PAUSED)
 @Config(sdk = 30, qualifiers = "w960dp-h540dp-land-xhdpi")
 public class SettingsTest {
+
+    @Before
+    public void reset() {
+        FakeFirePlayer.reset();
+    }
+
+    @After
+    public void restore() {
+        FakeFirePlayer.reset();
+    }
 
     @Test
     public void capsuleIsReachableAndUnavailableOptionsAreSkipped() throws Exception {
@@ -252,5 +269,189 @@ public class SettingsTest {
         assertEquals(RestartActivity.class.getName(), started.getComponent().getClassName());
         assertEquals(android.os.Process.myPid(), started.getIntExtra(RestartActivity.EXTRA_PID, -1));
         assertTrue("Glass Home closes for the restart", h.activity.isFinishing());
+    }
+
+    // ---- FirePlayer's profiles ----------------------------------------------------------------
+
+    private static final long MIN = 60_000L;
+
+    /**
+     * FirePlayer with {@code profiles} ("id:Name", the first one first; none: a FirePlayer without profiles), one film
+     * on the first profile's list and one on the second's.
+     */
+    private static void withFirePlayer(String... profiles) {
+        long t = Fixtures.RECORDED_AT;
+        FakeFirePlayer.rows.add(new Object[] {"m1", "movie", "Sacrifice", 2026, 0, 0, null, 1284186, 28 * MIN, 100 * MIN, t});
+        FakeFirePlayer.profileRows.put("2", Collections.synchronizedList(new ArrayList<>(Collections.singletonList(
+                new Object[] {"p2m1", "movie", "Animals", 2026, 0, 0, null, 1236045, 10 * MIN, 106 * MIN, t}))));
+        if (profiles.length > 0) {
+            List<Object[]> list = new ArrayList<>();
+            for (int i = 0; i < profiles.length; i++) {
+                String[] p = profiles[i].split(":");
+                list.add(FakeFirePlayer.profile(p[0], p[1], i == 0));
+            }
+            FakeFirePlayer.profiles = list;
+        }
+        org.robolectric.Robolectric.setupContentProvider(FakeFirePlayer.class, FirePlayer.authority(FirePlayer.V1));
+    }
+
+    /** Settings opened from the capsule, and FirePlayer's answer about its profiles arrived. */
+    private static void openSettings(TestHome h) throws InterruptedException {
+        h.press(KEYCODE_DPAD_UP);
+        h.press(KEYCODE_DPAD_UP);
+        h.press(KEYCODE_DPAD_RIGHT);
+        h.press(KEYCODE_DPAD_CENTER);
+        assertEquals(Zone.SETTINGS, h.zone());
+        TestHome.settle();
+    }
+
+    /** Settings closed onto the capsule, and opened again from it. */
+    private static void reopenSettings(TestHome h) throws InterruptedException {
+        h.back();
+        assertEquals(Zone.CAPSULE, h.zone());
+        h.press(KEYCODE_DPAD_CENTER);
+        assertEquals(Zone.SETTINGS, h.zone());
+        TestHome.settle();
+    }
+
+    /** The indexes of Settings' profile rows. */
+    private static List<Integer> profileRows(TestHome h) {
+        List<Integer> out = new ArrayList<>();
+        for (int i = 0; i < h.panel.optionCount(); i++) {
+            if (h.panel.option(i).section.equals(HomeActivity.FIREPLAYER_PROFILE)) out.add(i);
+        }
+        return out;
+    }
+
+    private static List<String> titles(TestHome h, List<Integer> rows) {
+        List<String> out = new ArrayList<>();
+        for (int i : rows) out.add(h.panel.option(i).title + (h.panel.option(i).checked ? " ✓" : ""));
+        return out;
+    }
+
+    private static void choose(TestHome h, int index) throws InterruptedException {
+        while (h.panel.focusedIndex() < index) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals(index, h.panel.focusedIndex());
+        h.press(KEYCODE_DPAD_CENTER);
+        for (int i = 0; i < 3; i++) TestHome.settle();
+    }
+
+    private static List<String> homeRowIds(TestHome h) {
+        List<String> out = new ArrayList<>();
+        ShelfPage row = h.activity.homeRow();
+        if (row.model() == null || row.model().shelves.isEmpty()) return out;
+        for (PageModel.Card c : row.model().shelves.get(0).cards) out.add(c.id);
+        return out;
+    }
+
+    private static SharedPreferences prefs() {
+        return RuntimeEnvironment.getApplication().getSharedPreferences("home", 0);
+    }
+
+    @Test
+    public void profileSectionHiddenWithFewerThanTwo() throws Exception {
+        withFirePlayer("1:Max");
+        TestHome h = new TestHome();
+        TestHome.settle();
+        assertEquals("never asked at start-up", 0, FakeFirePlayer.profileQueries);
+        openSettings(h);
+        assertEquals("asked as Settings opens", 1, FakeFirePlayer.profileQueries);
+        assertTrue("one profile: nothing to choose", profileRows(h).isEmpty());
+        reopenSettings(h);
+        assertEquals("asked each time Settings opens", 2, FakeFirePlayer.profileQueries);
+        assertTrue(profileRows(h).isEmpty());
+    }
+
+    @Test
+    public void profileSectionHiddenWithAFirePlayerWithoutProfiles() throws Exception {
+        withFirePlayer();
+        TestHome h = new TestHome();
+        openSettings(h);
+        assertTrue(profileRows(h).isEmpty());
+        assertEquals("stops at the last option, as before", 19, h.panel.optionCount() - 1);
+    }
+
+    @Test
+    public void profileSectionListsProfilesWithFirstCheckedByDefault() throws Exception {
+        withFirePlayer("1:Max", "2:Sam", "3:Alex");
+        TestHome h = new TestHome();
+        openSettings(h);
+        List<Integer> rows = profileRows(h);
+        assertEquals(Arrays.asList("Max ✓", "Sam", "Alex"), titles(h, rows));
+        assertEquals("FIREPLAYER", SettingsPanel.groupOf(HomeActivity.FIREPLAYER_PROFILE));
+        assertEquals("beside Continue Watching on Home", "Continue Watching on Home",
+                h.panel.option(rows.get(rows.size() - 1) + 1).title);
+        assertEquals("focus stays where Settings opened", 0, h.panel.focusedIndex());
+        for (int i : rows) assertTrue(h.panel.option(i).subtitle.isEmpty());
+        while (h.panel.focusedIndex() < rows.get(0)) h.press(KEYCODE_DPAD_DOWN);
+        h.capture("settings-fireplayer-profiles.png");
+    }
+
+    @Test
+    public void choosingAProfileSavesRefreshesAndDoesNotChangeBackground() throws Exception {
+        withFirePlayer("1:Max", "2:Sam");
+        TestHome h = new TestHome();
+        TestHome.settle();
+        Bitmap background = h.stage.current().background;
+        openSettings(h);
+        List<Integer> rows = profileRows(h);
+        int asked = FakeFirePlayer.queries;
+        choose(h, rows.get(1));
+        assertEquals("2", prefs().getString("fireplayer_profile", null));
+        assertEquals(Arrays.asList("Max", "Sam ✓"), titles(h, rows));
+        assertTrue("its list asked for", FakeFirePlayer.queries > asked);
+        assertEquals("2", FakeFirePlayer.askedProfiles.get(FakeFirePlayer.askedProfiles.size() - 1));
+        assertEquals("its cards on Home", Collections.singletonList("p2m1"), homeRowIds(h));
+        assertFalse("the background stays", prefs().contains("background"));
+        assertSame(background, h.stage.current().background);
+        assertEquals(Zone.SETTINGS, h.zone());
+    }
+
+    @Test
+    public void choosingFirstRemovesThePref() throws Exception {
+        new HomeSettings(RuntimeEnvironment.getApplication()).setFireplayerProfile("2");
+        withFirePlayer("1:Max", "2:Sam");
+        TestHome h = new TestHome();
+        openSettings(h);
+        List<Integer> rows = profileRows(h);
+        assertEquals(Arrays.asList("Max", "Sam ✓"), titles(h, rows));
+        choose(h, rows.get(0));
+        assertFalse(prefs().contains("fireplayer_profile"));
+        assertNull("the first asked for as before profiles",
+                FakeFirePlayer.askedProfiles.get(FakeFirePlayer.askedProfiles.size() - 1));
+        assertEquals(Collections.singletonList("m1"), homeRowIds(h));
+    }
+
+    @Test
+    public void unlistedSavedProfileFallsBackToFirst() throws Exception {
+        new HomeSettings(RuntimeEnvironment.getApplication()).setFireplayerProfile("7");
+        withFirePlayer("1:Max", "2:Sam");
+        TestHome h = new TestHome();
+        openSettings(h);
+        assertEquals(Arrays.asList("Max ✓", "Sam"), titles(h, profileRows(h)));
+        assertFalse("a profile FirePlayer no longer has is let go", prefs().contains("fireplayer_profile"));
+    }
+
+    @Test
+    public void noAnswerOrOldFirePlayerKeepsTheSavedProfile() throws Exception {
+        new HomeSettings(RuntimeEnvironment.getApplication()).setFireplayerProfile("2");
+        withFirePlayer();
+        FakeFirePlayer.failingProfiles = true;
+        TestHome h = new TestHome();
+        openSettings(h);
+        assertEquals("no answer", 1, FakeFirePlayer.profileQueries);
+        assertTrue(profileRows(h).isEmpty());
+        assertEquals("2", prefs().getString("fireplayer_profile", null));
+
+        // An older FirePlayer: none listed, which isn't a real answer either
+        FakeFirePlayer.failingProfiles = false;
+        reopenSettings(h);
+        assertTrue(profileRows(h).isEmpty());
+        assertEquals("2", prefs().getString("fireplayer_profile", null));
+
+        // A list without the first profile isn't a real answer
+        FakeFirePlayer.profiles = Collections.singletonList(FakeFirePlayer.profile("3", "Alex", false));
+        reopenSettings(h);
+        assertEquals("2", prefs().getString("fireplayer_profile", null));
     }
 }

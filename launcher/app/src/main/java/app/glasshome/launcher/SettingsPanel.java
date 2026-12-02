@@ -133,7 +133,11 @@ final class SettingsPanel extends View {
         return focused;
     }
 
-    Option option(int index) {
+    int optionCount() {
+        return options.size();
+    }
+
+        Option option(int index) {
         return options.get(index);
     }
 
@@ -275,6 +279,8 @@ final class SettingsPanel extends View {
             case "FIRE OS":
             case "HOME ROW":
                 return "APPS";
+            case "FIREPLAYER PROFILE":
+                return "FIREPLAYER";
             default:
                 return section;
         }

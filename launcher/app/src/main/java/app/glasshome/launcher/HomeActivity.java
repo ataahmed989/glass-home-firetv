@@ -34,6 +34,7 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
@@ -187,6 +188,12 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         else this.continueArtOwed = true;
     };
     private ContinueWatching.Watcher continueWatcher;
+    /**
+     * FirePlayer's profiles as it last listed them (main thread only), asked each time Settings opens and never at
+     * start-up: with two or more, Settings offers which one's Continue Watching Glass Home shows.
+     */
+    private List<ContinueWatching.Profile> fireplayerProfiles = Collections.emptyList();
+    static final String FIREPLAYER_PROFILE = "FIREPLAYER PROFILE";
     /**
      * Home's own Continue Watching row beneath the apps (films and episodes together), peeking under the dock while
      * the last row of apps is in it; GONE when FirePlayer has nothing to continue or the row is switched off.
@@ -1769,11 +1776,16 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         main.removeCallbacks(continueChanged);
         if (!retry) continueRetries = 0;
         continueWatcher.watch();   // FirePlayer may have come since it was last tried
+        String profile = settings.fireplayerProfile();
         runOff(worker, () -> {
-            ContinueWatching.Lists lists = ContinueWatching.query(this);
+            ContinueWatching.Lists lists = ContinueWatching.query(this, profile);
+            // Another profile's empty list: FirePlayer still lists it, or it was deleted there (let go of below)
+            List<ContinueWatching.Profile> listed = lists != null && lists.profileUnconfirmed() ? ContinueWatching.profiles(this) : null;
             main.post(() -> {
                 if (generation != continueGeneration || isDestroyed()) return;
-                continueWatcher.follow();   // the query chose the FirePlayer: its list is the one watched (a compare, as a rule)
+                // The query chose the FirePlayer, and FirePlayer the profile: their list is the one watched (a compare, as a rule)
+                if (lists != null) continueWatcher.answered(lists.profile);
+                else continueWatcher.follow();
                 if (lists == null) {
                     // No answer: the row keeps what it had, and FirePlayer is asked again
                     continueStale = true;
@@ -1781,6 +1793,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                     return;
                 }
                 continueRetries = 0;
+                if (listed != null) fireplayerProfilesAnswered(listed);
                 showContinue(lists);
                 lookUpContinueArt(lists.all());
             });
@@ -1956,7 +1969,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         openedFromRow = page == HOME && homeRow.isFocused();
         HomeButtonService.opening(FirePlayer.current());
         try {
-            startActivity(ContinueWatching.resumeIntent(item.id), openingAnimation());
+            startActivity(ContinueWatching.resumeIntent(item.id, continueLists.profile), openingAnimation());
         } catch (ActivityNotFoundException | SecurityException e) {
             Toast.makeText(this, "FirePlayer couldn't be opened", Toast.LENGTH_SHORT).show();
         }
@@ -1970,9 +1983,10 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         for (ContinueWatching.Item i : continueLists.all()) if (i.id.equals(item.id) || titleKey(i).equals(title)) gone.add(i.id);
         gone.add(item.id);
         continueGeneration++;   // an answer on its way from before this would bring the card back
+        String profile = continueLists.profile;   // the profile the cards came from
         showContinue(continueLists.without(gone));
         runOff(worker, () -> {
-            for (String id : gone) ContinueWatching.delete(this, id);
+            for (String id : gone) ContinueWatching.delete(this, id, profile);
         });
     }
 
@@ -2220,8 +2234,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
      */
     private void loadEpisodes(int generation, ContinueWatching.Item item) {
         infoEpisodesAsking = true;
+        String profile = continueLists.profile;
         runOff(episodeCalls, () -> {
-            List<ContinueWatching.Episode> list = ContinueWatching.episodes(this, item.id);
+            List<ContinueWatching.Episode> list = ContinueWatching.episodes(this, item.id, profile);
             main.post(() -> {
                 if (generation != infoGeneration || isDestroyed()) return;
                 infoEpisodesAsking = false;
@@ -2318,7 +2333,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         openedFromRow = from == homeRow && page == HOME;
         HomeButtonService.opening(FirePlayer.current());
         try {
-            startActivity(ContinueWatching.playEpisodeIntent(item.id, episode.id), openingAnimation());
+            startActivity(ContinueWatching.playEpisodeIntent(item.id, episode.id, continueLists.profile), openingAnimation());
         } catch (ActivityNotFoundException | SecurityException e) {
             Toast.makeText(this, "FirePlayer couldn't be opened", Toast.LENGTH_SHORT).show();
         }
@@ -2810,6 +2825,17 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
 
     private void openSettings() {
         backgrounds = Backgrounds.list(this);
+        // Opens on the first row, Updates, not on the chosen background
+        panel.setOptions(settingsOptions(), 0);
+        panel.setVisibility(View.VISIBLE);
+        panel.setAlpha(Ui.reducedMotion ? 1f : 0f);
+        panel.animate().alpha(1f).setDuration(Ui.reducedMotion ? 0 : 200).setInterpolator(Ui.EASE).withLayer().start();
+        panel.requestFocus();
+        askFireplayerProfiles();
+    }
+
+    /** Settings' rows, as things stand (backgrounds as last listed). */
+    private List<SettingsPanel.Option> settingsOptions() {
         boolean tmdb = !config.tmdbApiKey.isEmpty();
         Backgrounds.Entry chosen = Backgrounds.find(backgrounds, settings.backgroundName());
         List<SettingsPanel.Option> options = new ArrayList<>();
@@ -2824,8 +2850,6 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.toggle("FEATURED TITLES", "Featured on streaming apps",
                 tmdb ? "" : "Needs a TMDB token, which isn't set",
                 tmdb, featuredTitles()));
-        // Opens on the first row, Updates, not on the chosen background
-        int start = 0;
         for (Backgrounds.Entry e : backgrounds) {
             boolean isChosen = chosen != null && e.name.equals(chosen.name);
             options.add(SettingsPanel.Option.choice("BACKGROUND", e.title, "", e.name,
@@ -2863,6 +2887,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.toggle("REMOTE", MENU_HOLD_ROW,
                 !fireplayer ? "FirePlayer isn't installed" : hold ? "" : "Needs the Home service, set up over ADB",
                 hold, hold && settings.menuHoldOpensFirePlayer()));
+        addFireplayerProfiles(options);
         options.add(SettingsPanel.Option.toggle("HOME ROW", "Continue Watching on Home", "", true, settings.homeContinue()));
         Set<String> hiddenHere = settings.hiddenApps();
         options.add(SettingsPanel.Option.action("APPS", "Hidden Apps",
@@ -2872,11 +2897,68 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.action("APPS", "Original Order",
                 arranged ? "Puts the apps back in Glass Home's order" : "Hold Select on an app to move it", arranged));
         options.add(SettingsPanel.Option.action("FIRE OS", "Amazon Apps Turned Off", cleanupSummary()));
+        return options;
+    }
+
+    /**
+     * Which FirePlayer profile's Continue Watching Glass Home shows: only with two or more profiles (one profile, or a
+     * FirePlayer without them, shows nothing here). The saved one is checked, or the first when none is saved or it is
+     * no longer listed.
+     */
+    private void addFireplayerProfiles(List<SettingsPanel.Option> options) {
+        if (fireplayerProfiles.size() < 2) return;
+        String saved = settings.fireplayerProfile();
+        boolean listed = false;
+        for (ContinueWatching.Profile p : fireplayerProfiles) listed |= p.id.equals(saved);
+        for (ContinueWatching.Profile p : fireplayerProfiles) {
+            boolean checked = listed ? p.id.equals(saved) : p.first;
+            options.add(SettingsPanel.Option.choice(FIREPLAYER_PROFILE, p.name, "", p.id, null, checked));
+        }
+    }
+
+    /**
+     * Asks FirePlayer for its profiles (off the main thread; once each time Settings opens, never at start-up), and
+     * shows them if they came or changed while Settings is open. A saved profile FirePlayer no longer lists is let go,
+     * but only on a real answer (one listing the first profile): no answer, or an older FirePlayer's none, keeps it.
+     */
+    private void askFireplayerProfiles() {
+        runOff(worker, () -> {
+            List<ContinueWatching.Profile> got = ContinueWatching.profiles(this);
+            if (got != null) main.post(() -> fireplayerProfilesAnswered(got));
+        });
+    }
+
+    private void fireplayerProfilesAnswered(List<ContinueWatching.Profile> got) {
+        if (isDestroyed()) return;
+        boolean real = false, listed = false;
+        String saved = settings.fireplayerProfile();
+        for (ContinueWatching.Profile p : got) {
+            real |= p.first;
+            listed |= p.id.equals(saved);
+        }
+        if (real && saved != null && !listed) {
+            settings.setFireplayerProfile(null);
+            continueStale = true;   // FirePlayer already answers the first's for it; asked again as Home next shows it
+            continueWatcher.answered(null);   // the first's changes are the ones watched from now
+        }
+        if (got.equals(fireplayerProfiles)) return;
+        fireplayerProfiles = Collections.unmodifiableList(new ArrayList<>(got));
+        if (!panel.isOpen()) return;
+        // Focus stays on its row, wherever the profiles put it
+        int at = panel.focusedIndex();
+        SettingsPanel.Option was = at < panel.optionCount() ? panel.option(at) : null;
+        List<SettingsPanel.Option> options = settingsOptions();
+        int start = at;
+        if (was != null) {
+            for (int i = 0; i < options.size(); i++) {
+                SettingsPanel.Option o = options.get(i);
+                if (o.section.equals(was.section) && o.title.equals(was.title) && java.util.Objects.equals(o.value, was.value)) {
+                    start = i;
+                    break;
+                }
+            }
+        }
         panel.setOptions(options, start);
-        panel.setVisibility(View.VISIBLE);
-        panel.setAlpha(Ui.reducedMotion ? 1f : 0f);
-        panel.animate().alpha(1f).setDuration(Ui.reducedMotion ? 0 : 200).setInterpolator(Ui.EASE).withLayer().start();
-        panel.requestFocus();
     }
 
     /** Clears Glass Home's cache off the main thread; settings stay open and say how much went. */
@@ -3405,6 +3487,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         } else if (option.section.equals("SOURCES")) {
             settings.setSourcesLook(option.value);
             return;
+        } else if (option.section.equals(FIREPLAYER_PROFILE)) {
+            chooseFireplayerProfile(option.value);
+            return;
         } else {
             settings.setBackground(option.value);
             if (!option.value.equals(backgroundName)) {
@@ -3414,6 +3499,22 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             }
         }
         representCurrentApp();
+    }
+
+    /**
+     * Another FirePlayer profile chosen: its Continue Watching fills Home, Movies and TV Shows. The last one's cards go at
+     * once, so another person's never linger, and the new one's list is asked for and watched.
+     */
+    private void chooseFireplayerProfile(String id) {
+        boolean first = false;
+        for (ContinueWatching.Profile p : fireplayerProfiles) if (p.id.equals(id)) first = p.first;
+        String chosen = first ? null : id;
+        if (java.util.Objects.equals(chosen, settings.fireplayerProfile())) return;   // already the one shown
+        settings.setFireplayerProfile(chosen);
+        showContinue(ContinueWatching.Lists.NONE);
+        continueStale = true;
+        refreshContinue();
+        continueWatcher.answered(chosen);   // its list is the one watched from now (FirePlayer's answer confirms it)
     }
 
     /** Puts focus back where it was: the remembered app (and with it the scroll position), the hero or the weather card. */
