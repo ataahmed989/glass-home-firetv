@@ -47,6 +47,43 @@ final class ContinueWatching {
     static final String LISTS = "lists";
     /** The column that names a row's list in that answer, and its names; an older FirePlayer's answer hasn't it. */
     static final String LIST = "list", HOME = "home", MOVIES = "movies", SHOWS = "shows";
+    /**
+     * FirePlayer's profiles (newer FirePlayers): their list is at {@link #PROFILES_PATH}; a profile's Continue Watching is
+     * asked for with {@link #PARAM_PROFILE}, and played in with {@link #EXTRA_PROFILE}. The first profile ({@link
+     * #FIRST_PROFILE}, FirePlayer's fixed id for it) is asked for and played in without either, exactly as before
+     * profiles, so an older FirePlayer is asked the same as ever.
+     */
+    static final String PROFILES_PATH = "profiles", PARAM_PROFILE = "profile", EXTRA_PROFILE = "app.fireplayer.extra.PROFILE";
+    static final String FIRST_PROFILE = "1";
+
+    /** Whether {@code profile} is the first profile: null (none chosen, or an older FirePlayer) or its id. */
+    static boolean isFirst(String profile) {
+        return profile == null || FIRST_PROFILE.equals(profile);
+    }
+
+    /** One of FirePlayer's profiles, as its list names it; {@code first} is the one that is always there. */
+    static final class Profile {
+        final String id, name;
+        final boolean first;
+
+        Profile(String id, String name, boolean first) {
+            this.id = id;
+            this.name = name == null ? "" : name;
+            this.first = first;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (!(o instanceof Profile)) return false;
+            Profile p = (Profile) o;
+            return id.equals(p.id) && name.equals(p.name) && first == p.first;
+        }
+
+        @Override
+        public int hashCode() {
+            return id.hashCode() * 31 + name.hashCode() + (first ? 1 : 0);
+        }
+    }
 
     static final class Item {
         final String id, title, episodeTitle;
@@ -237,17 +274,27 @@ final class ContinueWatching {
      * the tabs take theirs from it ({@link #tab}), as they always have.
      */
     static final class Lists {
-        static final Lists NONE = new Lists(Collections.emptyList(), null, null);
+        static final Lists NONE = new Lists(Collections.emptyList(), null, null, null);
 
         /** FirePlayer Home's row; from an older FirePlayer, everything it offers. */
         final List<Item> home;
         /** FirePlayer's Movies and TV Shows pages' rows; null from a FirePlayer that doesn't send them. */
         final List<Item> movies, shows;
+        /**
+         * The FirePlayer profile these are of, as FirePlayer answered: null for the first profile (and from a FirePlayer
+         * without profiles). What is done with them (resume, remove, episodes) is done in it.
+         */
+        final String profile;
 
         Lists(List<Item> home, List<Item> movies, List<Item> shows) {
+            this(home, movies, shows, null);
+        }
+
+        Lists(List<Item> home, List<Item> movies, List<Item> shows, String profile) {
             this.home = Collections.unmodifiableList(home);
             this.movies = movies == null ? null : Collections.unmodifiableList(movies);
             this.shows = shows == null ? null : Collections.unmodifiableList(shows);
+            this.profile = isFirst(profile) ? null : profile;
         }
 
         /** What the Movies tab (with {@code episodes}, TV Shows) takes its row from: its FirePlayer page's, else Home's. */
@@ -266,7 +313,7 @@ final class ContinueWatching {
 
         /** These lists without the entries whose ids are in {@code ids}. */
         Lists without(Set<String> ids) {
-            return new Lists(without(home, ids), without(movies, ids), without(shows, ids));
+            return new Lists(without(home, ids), without(movies, ids), without(shows, ids), profile);
         }
 
         private static List<Item> without(List<Item> items, Set<String> ids) {
@@ -284,16 +331,30 @@ final class ContinueWatching {
      * thread: it is another app.
      */
     static Lists query(Context context) {
+        return query(context, null);
+    }
+
+    /**
+     * As {@link #query(Context)}, of FirePlayer's profile {@code profile} (null: the first, asked as before profiles).
+     * FirePlayer answers a profile it doesn't have with the first's, and says which it answered (its "profile" column):
+     * {@link Lists#profile}.
+     */
+    static Lists query(Context context, String profile) {
         String pkg = FirePlayer.get(context);
         Uri items = FirePlayer.items(pkg);
         try (ContentProviderClient client = context.getContentResolver().acquireUnstableContentProviderClient(items)) {
             // No FirePlayer, or one without Continue Watching; but one that's installed may be in the middle of an update
             if (client == null) return installed(context, pkg) ? null : Lists.NONE;
             // An older FirePlayer answers this as it answers items: Home's row alone, without the column naming the list
-            Uri lists = items.buildUpon().appendQueryParameter(LISTS, "all").build();
+            Uri lists = withProfile(items.buildUpon().appendQueryParameter(LISTS, "all"), profile).build();
             try (Cursor c = client.query(lists, null, null, null, null)) {
                 if (c == null) return null;
                 int list = c.getColumnIndex(LIST);
+                // The profile that answered; an empty answer from a FirePlayer with profiles is of the one asked for (it
+                // names no row), so a new profile's first title is still noticed. No column: a FirePlayer without profiles
+                int profileColumn = c.getColumnIndex(PARAM_PROFILE);
+                String answered = profileColumn < 0 ? null : profile;
+                boolean named = false;
                 List<Item> home = new ArrayList<>();
                 List<Item> movies = list < 0 ? null : new ArrayList<>(), shows = list < 0 ? null : new ArrayList<>();
                 while (c.moveToNext()) {
@@ -306,16 +367,57 @@ final class ContinueWatching {
                         continue;   // a row FirePlayer filled oddly (text where a number goes): the others still show
                     }
                     if (item == null) continue;
+                    if (!named && profileColumn >= 0) {
+                        answered = optionalText(c, PARAM_PROFILE);
+                        named = true;
+                    }
                     if (HOME.equals(name)) home.add(item);
                     else if (MOVIES.equals(name)) movies.add(item);
                     else if (SHOWS.equals(name)) shows.add(item);
                     // a list of a later FirePlayer's: not one of Glass Home's
                 }
-                return new Lists(home, movies, shows);
+                return new Lists(home, movies, shows, answered);
             }
         } catch (Exception e) {
             // FirePlayer stopped while answering (an update, Fire OS closing it): not an answer
             return null;
+        }
+    }
+
+    /** {@code uri} asking for profile {@code profile}: unchanged for the first, as it was asked before profiles. */
+    private static Uri.Builder withProfile(Uri.Builder uri, String profile) {
+        return isFirst(profile) ? uri : uri.appendQueryParameter(PARAM_PROFILE, profile);
+    }
+
+    /**
+     * FirePlayer's profiles, in its order: from a FirePlayer without profiles, none (an empty list); null when FirePlayer
+     * couldn't be asked (being updated, or its process restarting), which is no answer rather than none. Without
+     * FirePlayer, none. Off the main thread: it is another app.
+     */
+    static List<Profile> profiles(Context context) {
+        String pkg = FirePlayer.get(context);
+        Uri items = FirePlayer.items(pkg);
+        Uri uri = Uri.parse("content://" + FirePlayer.authority(pkg) + "/" + PROFILES_PATH);
+        try (ContentProviderClient client = context.getContentResolver().acquireUnstableContentProviderClient(items)) {
+            if (client == null) return installed(context, pkg) ? null : Collections.emptyList();
+            try (Cursor c = client.query(uri, null, null, null, null)) {
+                if (c == null) return null;
+                List<Profile> out = new ArrayList<>();
+                // An older FirePlayer answers this path as it answers items, or with nothing: no names, no profiles
+                if (c.getColumnIndex("name") < 0) return out;
+                while (c.moveToNext()) {
+                    try {
+                        String id = text(c, "id");
+                        if (id == null || id.isEmpty()) continue;
+                        out.add(new Profile(id, text(c, "name"), number(c, "first") == 1));
+                    } catch (RuntimeException e) {
+                        // a row filled oddly: the others still count
+                    }
+                }
+                return out;
+            }
+        } catch (Exception e) {
+            return null;   // FirePlayer stopped while answering (an update, Fire OS closing it)
         }
     }
 
@@ -408,10 +510,15 @@ final class ContinueWatching {
 
     /** Takes an entry off the list (for an episode, its show); false if FirePlayer couldn't be asked. Off the main thread. */
     static boolean delete(Context context, String id) {
+        return delete(context, id, null);
+    }
+
+    /** As {@link #delete(Context, String)}, from profile {@code profile}'s list (null: the first's). */
+    static boolean delete(Context context, String id, String profile) {
         Uri items = FirePlayer.items(FirePlayer.get(context));
         try (ContentProviderClient client = context.getContentResolver().acquireUnstableContentProviderClient(items)) {
             if (client == null) return false;
-            client.delete(Uri.withAppendedPath(items, id), null, null);
+            client.delete(withProfile(Uri.withAppendedPath(items, id).buildUpon(), profile).build(), null, null);
             return true;
         } catch (Exception e) {
             return false;
@@ -425,8 +532,13 @@ final class ContinueWatching {
      * the main thread, and it may take a while: FirePlayer may ask the provider, and TMDB the first time.
      */
     static List<Episode> episodes(Context context, String id) {
+        return episodes(context, id, null);
+    }
+
+    /** As {@link #episodes(Context, String)}, with where profile {@code profile} left each (null: the first). */
+    static List<Episode> episodes(Context context, String id, String profile) {
         Uri items = FirePlayer.items(FirePlayer.get(context));
-        Uri uri = items.buildUpon().appendPath(id).appendPath("episodes").build();
+        Uri uri = withProfile(items.buildUpon().appendPath(id).appendPath("episodes"), profile).build();
         List<Episode> out = new ArrayList<>();
         try (ContentProviderClient client = context.getContentResolver().acquireUnstableContentProviderClient(items)) {
             if (client == null) return null;
@@ -461,24 +573,52 @@ final class ContinueWatching {
      * answers it: starting it fails, rather than playing anything else.
      */
     static Intent playEpisodeIntent(String id, String episodeId) {
-        return new Intent(ACTION_PLAY_EPISODE).setPackage(FirePlayer.current()).putExtra(EXTRA_ID, id)
+        return playEpisodeIntent(id, episodeId, null);
+    }
+
+    /** As {@link #playEpisodeIntent(String, String)}, in FirePlayer's profile {@code profile} (null: the first). */
+    static Intent playEpisodeIntent(String id, String episodeId, String profile) {
+        return inProfile(new Intent(ACTION_PLAY_EPISODE).setPackage(FirePlayer.current()).putExtra(EXTRA_ID, id)
                 .putExtra(EXTRA_EPISODE_ID, episodeId)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK), profile);
     }
 
     /** Opens FirePlayer's player on the entry, where it was left. */
     static Intent resumeIntent(String id) {
-        return new Intent(ACTION_RESUME).setPackage(FirePlayer.current()).putExtra(EXTRA_ID, id)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);   // a player left behind from another title never stands in for this one
+        return resumeIntent(id, null);
     }
 
-    /** Calls {@code onChange} (on {@code handler}'s thread) whenever FirePlayer's list changes. */
+    /** As {@link #resumeIntent(String)}, in FirePlayer's profile {@code profile} (null: the first). */
+    static Intent resumeIntent(String id, String profile) {
+        return inProfile(new Intent(ACTION_RESUME).setPackage(FirePlayer.current()).putExtra(EXTRA_ID, id)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK), profile);   // a player left behind from another title never stands in for this one
+    }
+
+    /** {@code intent} naming profile {@code profile}; for the first, as it was before profiles (FirePlayer's default). */
+    private static Intent inProfile(Intent intent, String profile) {
+        return isFirst(profile) ? intent : intent.putExtra(EXTRA_PROFILE, profile);
+    }
+
+    /** Where FirePlayer tells of changes to profile {@code profile}'s list: items for the first, as before profiles. */
+    static Uri changesOf(String pkg, String profile) {
+        if (isFirst(profile)) return FirePlayer.items(pkg);
+        return Uri.parse("content://" + FirePlayer.authority(pkg) + "/" + PROFILES_PATH).buildUpon().appendPath(profile).build();
+    }
+
+    /**
+     * Calls {@code onChange} (on {@code handler}'s thread) whenever FirePlayer's list changes: the list of the profile
+     * last answered ({@link #answered}), items for the first. A profile's own address is also told when FirePlayer's
+     * profiles change (Android tells a parent's notice to its descendants' observers), so a profile deleted in
+     * FirePlayer is asked again, answered with the first's, and watched as such.
+     */
     static final class Watcher {
         private final ContentResolver resolver;
         private final ContentObserver observer;
         private boolean registered;
         /** The list last watched, or tried: the chosen FirePlayer's. */
         private Uri items;
+        /** The profile FirePlayer last answered with (null: the first). */
+        private String profile;
 
         Watcher(Context context, Handler handler, Runnable onChange) {
             resolver = context.getContentResolver();
@@ -495,7 +635,7 @@ final class ContinueWatching {
          * (FirePlayer not installed yet, or an older one), so this is tried again whenever the list is.
          */
         void watch() {
-            Uri want = FirePlayer.items(FirePlayer.current());
+            Uri want = changesOf(FirePlayer.current(), profile);
             if (registered && want.equals(items)) return;
             stop();
             items = want;
@@ -509,7 +649,13 @@ final class ContinueWatching {
 
         /** Watches again if another FirePlayer has been chosen since it was last tried (nothing is asked otherwise). */
         void follow() {
-            if (!FirePlayer.items(FirePlayer.current()).equals(items)) watch();
+            if (!changesOf(FirePlayer.current(), profile).equals(items)) watch();
+        }
+
+        /** FirePlayer answered with profile {@code profile}'s list (null: the first's): its changes are the ones watched. */
+        void answered(String profile) {
+            this.profile = isFirst(profile) ? null : profile;
+            follow();
         }
 
         void stop() {

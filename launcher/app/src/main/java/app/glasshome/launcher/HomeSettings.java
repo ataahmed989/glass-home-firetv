@@ -35,6 +35,17 @@ final class HomeSettings {
         prefs.edit().putBoolean("home_continue", on).apply();
     }
 
+    /** The FirePlayer profile whose Continue Watching Glass Home shows; null until another is chosen: the first. */
+    String fireplayerProfile() {
+        return prefs.getString("fireplayer_profile", null);
+    }
+
+    /** Null, or the first profile, takes the choice away: Glass Home then asks as it did before profiles. */
+    void setFireplayerProfile(String id) {
+        if (ContinueWatching.isFirst(id)) prefs.edit().remove("fireplayer_profile").apply();
+        else prefs.edit().putString("fireplayer_profile", id).apply();
+    }
+
     /** The constant background behind every app; null until chosen, which means the first one. */
     String backgroundName() {
         return prefs.getString("background", null);

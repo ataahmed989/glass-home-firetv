@@ -88,6 +88,20 @@ public class ContinueWatchingTest {
         static volatile int episodeQueries;
         /** While set, a list of episodes waits for it (the provider being slow), so the window's loading can be seen. */
         static volatile java.util.concurrent.CountDownLatch episodesGate;
+        static final String[] PROFILE_COLUMNS = {"id", "name", "color", "initials", "first", "has_picture"};
+        /**
+         * A FirePlayer with profiles: its list (rows of {@link #PROFILE_COLUMNS}), and each profile's rows other than the
+         * first's ({@link #rows}). Null: one without profiles, which answers their path as it answers items.
+         */
+        static volatile List<Object[]> profiles;
+        static final java.util.Map<String, List<Object[]>> profileRows = new java.util.concurrent.ConcurrentHashMap<>();
+        /** The profile parameter of each ask of the list, of each delete and of each list of episodes (null: none). */
+        static final List<String> askedProfiles = Collections.synchronizedList(new ArrayList<>()),
+                deletedProfiles = Collections.synchronizedList(new ArrayList<>()),
+                episodeProfiles = Collections.synchronizedList(new ArrayList<>());
+        static volatile int profileQueries;
+        /** Listing the profiles fails (FirePlayer stopped mid-answer). */
+        static volatile boolean failingProfiles;
 
         /** As an older FirePlayer with nothing on its list. */
         static void reset() {
@@ -107,6 +121,30 @@ public class ContinueWatchingTest {
             java.util.concurrent.CountDownLatch gate = episodesGate;
             episodesGate = null;
             if (gate != null) gate.countDown();
+            profiles = null;
+            profileRows.clear();
+            askedProfiles.clear();
+            deletedProfiles.clear();
+            episodeProfiles.clear();
+            profileQueries = 0;
+            failingProfiles = false;
+        }
+
+        /** A profile of {@link #profiles}' list. */
+        static Object[] profile(String id, String name, boolean first) {
+            return new Object[] {id, name, 0xFF3366CC, name.substring(0, 1), first ? 1 : 0, 0};
+        }
+
+        /** The profile FirePlayer answers an ask for {@code asked} with: that one, or the first when it hasn't it. */
+        private static String answering(String asked) {
+            List<Object[]> list = profiles;
+            if (asked != null && list != null) for (Object[] p : list) if (p[0].equals(asked)) return asked;
+            return ContinueWatching.FIRST_PROFILE;
+        }
+
+        private static List<Object[]> rowsOf(String profile) {
+            if (ContinueWatching.FIRST_PROFILE.equals(profile)) return rows;
+            return profileRows.computeIfAbsent(profile, k -> Collections.synchronizedList(new ArrayList<>()));
         }
 
         @Override
@@ -117,10 +155,38 @@ public class ContinueWatchingTest {
         @Override
         public Cursor query(Uri uri, String[] projection, String selection, String[] args, String sort) {
             List<String> path = uri.getPathSegments();
-            if (path.size() == 3 && path.get(0).equals("items") && path.get(2).equals("episodes")) return listEpisodes(path.get(1));
+            if (path.size() == 3 && path.get(0).equals("items") && path.get(2).equals("episodes")) {
+                episodeProfiles.add(uri.getQueryParameter(ContinueWatching.PARAM_PROFILE));
+                return listEpisodes(path.get(1));
+            }
+            if (path.size() == 1 && path.get(0).equals(ContinueWatching.PROFILES_PATH) && (profiles != null || failingProfiles)) {
+                profileQueries++;
+                if (failingProfiles) throw new IllegalStateException("FirePlayer stopped");
+                MatrixCursor c = new MatrixCursor(PROFILE_COLUMNS);
+                for (Object[] p : profiles) c.addRow(p);
+                return c;
+            }
             queries++;
             askedLists.add(uri.getQueryParameter(ContinueWatching.LISTS) != null);
+            String asked = uri.getQueryParameter(ContinueWatching.PARAM_PROFILE);
+            askedProfiles.add(asked);
             if (failing) throw new IllegalStateException("FirePlayer is being updated");
+            if (profiles != null) {
+                // A FirePlayer with profiles: the one asked for (or the first), each row naming it
+                String answered = answering(asked);
+                String[] columns = java.util.Arrays.copyOf(COLUMNS, COLUMNS.length + 1);
+                columns[COLUMNS.length] = ContinueWatching.PARAM_PROFILE;
+                MatrixCursor c = new MatrixCursor(columns);
+                List<Object[]> of = rowsOf(answered);
+                synchronized (of) {
+                    for (Object[] r : of) {
+                        Object[] row = java.util.Arrays.copyOf(r, columns.length);
+                        row[COLUMNS.length] = answered;
+                        c.addRow(row);
+                    }
+                }
+                return c;
+            }
             if (pages && uri.getQueryParameter(ContinueWatching.LISTS) != null) {
                 String[] columns = java.util.Arrays.copyOf(COLUMNS, COLUMNS.length + 1);
                 columns[COLUMNS.length] = ContinueWatching.LIST;
@@ -182,12 +248,16 @@ public class ContinueWatchingTest {
         public int delete(Uri uri, String selection, String[] args) {
             String id = uri.getLastPathSegment();
             deleted.add(id);
+            String asked = uri.getQueryParameter(ContinueWatching.PARAM_PROFILE);
+            deletedProfiles.add(asked);
+            String answered = profiles == null ? ContinueWatching.FIRST_PROFILE : answering(asked);
+            List<Object[]> of = rowsOf(answered);
             boolean removed;
-            synchronized (rows) {
-                removed = rows.removeIf(r -> r[0].equals(id));
+            synchronized (of) {
+                removed = of.removeIf(r -> r[0].equals(id));
             }
-            removed |= movieRows.removeIf(r -> r[0].equals(id)) | showRows.removeIf(r -> r[0].equals(id));
-            getContext().getContentResolver().notifyChange(FirePlayer.items(FirePlayer.V1), null);
+            if (of == rows) removed |= movieRows.removeIf(r -> r[0].equals(id)) | showRows.removeIf(r -> r[0].equals(id));
+            getContext().getContentResolver().notifyChange(ContinueWatching.changesOf(FirePlayer.V1, answered), null);
             return removed ? 1 : 0;
         }
 
@@ -889,6 +959,162 @@ public class ContinueWatchingTest {
         assertNull(ContinueWatching.query(app));
         FakeFirePlayer.failing = false;
         assertEquals(1, ContinueWatching.query(app).home.size());
+    }
+
+    /**
+     * A FirePlayer with two profiles: the first (Max) has the films and episodes of {@link #withFirePlayer}; the second
+     * (Sam) has two films of its own.
+     */
+    private static void withProfiles() {
+        long t = Fixtures.RECORDED_AT;
+        FakeFirePlayer.profiles = java.util.Arrays.asList(FakeFirePlayer.profile("1", "Max", true),
+                FakeFirePlayer.profile("2", "Sam", false));
+        Collections.addAll(FakeFirePlayer.rowsOf("2"),
+                movie("p2m1", "Animals", 2026, 1236045, 10 * MIN, 106 * MIN, t - 500),
+                movie("p2m2", "The Breadwinner", 2026, 1440050, 50 * MIN, 100 * MIN, t - 600));
+        withFirePlayer();
+    }
+
+    /** One profile, or none chosen: Glass Home asks and plays as it did before profiles, and shows the first's. */
+    @Test
+    public void noProfileChosenSendsTodaysRequest() throws Exception {
+        withProfiles();
+        TestHome h = open(MOVIES);
+        assertEquals("the first profile's", java.util.Arrays.asList("m1", "m2", "m3", "m4", "m5"), ids(first(h, MOVIES)));
+        assertFalse(FakeFirePlayer.askedProfiles.isEmpty());
+        for (String asked : FakeFirePlayer.askedProfiles) assertNull("no profile parameter", asked);
+        h.press(KEYCODE_DPAD_DOWN);
+        h.press(KEYCODE_DPAD_DOWN);
+        h.press(KEYCODE_DPAD_CENTER);
+        Intent started = shadowOf(h.activity).getNextStartedActivity();
+        assertNotNull(started);
+        assertEquals("m1", started.getStringExtra(ContinueWatching.EXTRA_ID));
+        assertFalse("no profile extra", started.hasExtra(ContinueWatching.EXTRA_PROFILE));
+        assertEquals("no Settings opened, no profiles asked", 0, FakeFirePlayer.profileQueries);
+    }
+
+    @Test
+    public void chosenProfileIsSentOnItemsDeleteEpisodesAndIntents() throws Exception {
+        withProfiles();
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        new HomeSettings(app).setFireplayerProfile("2");
+        TestHome h = open(MOVIES);
+        assertEquals("the chosen profile's", java.util.Arrays.asList("p2m1", "p2m2"), ids(first(h, MOVIES)));
+        assertFalse(FakeFirePlayer.askedProfiles.isEmpty());
+        for (String asked : FakeFirePlayer.askedProfiles) assertEquals("2", asked);
+
+        // Remove acts on that profile only
+        h.press(KEYCODE_DPAD_DOWN);
+        h.press(KEYCODE_DPAD_DOWN);
+        assertEquals("p2m1", h.page(MOVIES).focusedCard().id);
+        holdSelect(h);
+        h.press(KEYCODE_DPAD_DOWN);
+        h.press(KEYCODE_DPAD_DOWN);   // Remove
+        h.press(KEYCODE_DPAD_CENTER);
+        settleRow();
+        assertEquals(Collections.singletonList("p2m1"), FakeFirePlayer.deleted);
+        assertEquals(Collections.singletonList("2"), FakeFirePlayer.deletedProfiles);
+        assertEquals(Collections.singletonList("p2m2"), ids(first(h, MOVIES)));
+        assertEquals("the first profile's list untouched", 8, FakeFirePlayer.rows.size());
+
+        // Resume in that profile
+        assertEquals("p2m2", h.page(MOVIES).focusedCard().id);
+        h.press(KEYCODE_DPAD_CENTER);
+        Intent started = shadowOf(h.activity).getNextStartedActivity();
+        assertNotNull(started);
+        assertEquals("p2m2", started.getStringExtra(ContinueWatching.EXTRA_ID));
+        assertEquals("2", started.getStringExtra(ContinueWatching.EXTRA_PROFILE));
+
+        // Episodes and playing one: the profile asked of and played in
+        ContinueWatching.episodes(app, "e1", "2");
+        assertEquals(Collections.singletonList("2"), FakeFirePlayer.episodeProfiles);
+        ContinueWatching.episodes(app, "e1", null);
+        assertNull("the first: no parameter", FakeFirePlayer.episodeProfiles.get(1));
+        assertEquals("2", ContinueWatching.playEpisodeIntent("e1", "700", "2").getStringExtra(ContinueWatching.EXTRA_PROFILE));
+        assertFalse(ContinueWatching.playEpisodeIntent("e1", "700", null).hasExtra(ContinueWatching.EXTRA_PROFILE));
+        assertFalse("the first, named: as before profiles",
+                ContinueWatching.resumeIntent("m1", ContinueWatching.FIRST_PROFILE).hasExtra(ContinueWatching.EXTRA_PROFILE));
+    }
+
+    @Test
+    public void answerWithoutProfileColumnIsTheFirst() {
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        withFirePlayer();
+        ContinueWatching.Lists old = ContinueWatching.query(app, "2");
+        assertEquals("an older FirePlayer answers its only list", 8, old.home.size());
+        assertNull("which is the first profile's", old.profile);
+
+        FakeFirePlayer.profiles = java.util.Arrays.asList(FakeFirePlayer.profile("1", "Max", true),
+                FakeFirePlayer.profile("2", "Sam", false));
+        assertNull("the first, named, is the first", ContinueWatching.query(app, null).profile);
+        assertNull("a profile FirePlayer hasn't: answered with the first's", ContinueWatching.query(app, "9").profile);
+        ContinueWatching.Lists empty = ContinueWatching.query(app, "2");
+        assertTrue(empty.home.isEmpty());
+        assertEquals("an empty answer is of the profile asked for", "2", empty.profile);
+        FakeFirePlayer.rowsOf("2").add(movie("p2m1", "Animals", 2026, 1236045, 10 * MIN, 106 * MIN, Fixtures.RECORDED_AT));
+        ContinueWatching.Lists sams = ContinueWatching.query(app, "2");
+        assertEquals("2", sams.profile);
+        assertEquals("kept when cards are taken off", "2", sams.without(Collections.singleton("p2m1")).profile);
+    }
+
+    @Test
+    public void oldFirePlayerProfilesAnswerIsEmpty() {
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        assertTrue("without FirePlayer, none", ContinueWatching.profiles(app).isEmpty());
+        // An older FirePlayer answers the profiles path as it answers items: no names, so no profiles (not no answer)
+        withFirePlayer();
+        List<ContinueWatching.Profile> old = ContinueWatching.profiles(app);
+        assertNotNull(old);
+        assertTrue(old.isEmpty());
+
+        FakeFirePlayer.failingProfiles = true;
+        assertNull("FirePlayer stopped while answering: no answer", ContinueWatching.profiles(app));
+        FakeFirePlayer.failingProfiles = false;
+
+        FakeFirePlayer.profiles = java.util.Arrays.asList(FakeFirePlayer.profile("1", "Max", true),
+                FakeFirePlayer.profile("3", "Sam", false), FakeFirePlayer.profile("2", "Alex", false));
+        List<ContinueWatching.Profile> listed = ContinueWatching.profiles(app);
+        assertEquals("in FirePlayer's order", 3, listed.size());
+        assertEquals("1", listed.get(0).id);
+        assertEquals("Max", listed.get(0).name);
+        assertTrue(listed.get(0).first);
+        assertEquals("3", listed.get(1).id);
+        assertFalse(listed.get(1).first);
+        assertEquals("Alex", listed.get(2).name);
+    }
+
+    @Test
+    public void watcherWatchesItemsForFirstAndProfileUriOtherwise() {
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        withFirePlayer();
+        int[] changes = {0};
+        ContinueWatching.Watcher w = new ContinueWatching.Watcher(app, new android.os.Handler(android.os.Looper.getMainLooper()),
+                () -> changes[0]++);
+        org.robolectric.shadows.ShadowContentResolver resolver = shadowOf(app.getContentResolver());
+        Uri items = FirePlayer.items(FirePlayer.V1), sams = Uri.parse("content://app.fireplayer.continue/profiles/2");
+        assertEquals(sams, ContinueWatching.changesOf(FirePlayer.V1, "2"));
+        w.watch();
+        assertEquals(1, resolver.getContentObservers(items).size());
+        assertEquals(0, resolver.getContentObservers(sams).size());
+
+        w.answered("2");
+        assertEquals("another profile: its own address", 0, resolver.getContentObservers(items).size());
+        assertEquals(1, resolver.getContentObservers(sams).size());
+        app.getContentResolver().notifyChange(sams, null);
+        TestHome.advance(10);
+        assertEquals(1, changes[0]);
+        w.answered("2");
+        assertEquals("the same answer: nothing changes", 1, resolver.getContentObservers(sams).size());
+
+        w.answered(ContinueWatching.FIRST_PROFILE);
+        assertEquals("the first: items, as before profiles", 1, resolver.getContentObservers(items).size());
+        assertEquals(0, resolver.getContentObservers(sams).size());
+        w.answered("2");
+        w.answered(null);
+        assertEquals(1, resolver.getContentObservers(items).size());
+        assertEquals(0, resolver.getContentObservers(sams).size());
+        w.stop();
+        assertEquals(0, resolver.getContentObservers(items).size());
     }
 
     @Test
