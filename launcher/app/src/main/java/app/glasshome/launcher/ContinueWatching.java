@@ -311,6 +311,15 @@ final class ContinueWatching {
             return out;
         }
 
+        /**
+         * Whether FirePlayer's profile list is worth asking for after this answer: another profile's, and empty. A profile
+         * deleted in FirePlayer is answered with the first's list, named by its rows; with none, the answer still reads as
+         * the deleted profile's, so its changes alone would be watched and the first's never heard.
+         */
+        boolean profileUnconfirmed() {
+            return profile != null && home.isEmpty() && (movies == null || movies.isEmpty()) && (shows == null || shows.isEmpty());
+        }
+
         /** These lists without the entries whose ids are in {@code ids}. */
         Lists without(Set<String> ids) {
             return new Lists(without(home, ids), without(movies, ids), without(shows, ids), profile);

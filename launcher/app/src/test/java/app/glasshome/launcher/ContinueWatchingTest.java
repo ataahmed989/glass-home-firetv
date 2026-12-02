@@ -1037,6 +1037,57 @@ public class ContinueWatchingTest {
     }
 
     @Test
+    public void onlyAnotherProfilesEmptyAnswerIsConfirmed() {
+        List<ContinueWatching.Item> none = Collections.emptyList();
+        assertTrue(new ContinueWatching.Lists(none, none, none, "3").profileUnconfirmed());
+        assertTrue("an older shape without pages", new ContinueWatching.Lists(none, null, null, "3").profileUnconfirmed());
+        assertFalse("the first's", new ContinueWatching.Lists(none, none, none, null).profileUnconfirmed());
+        assertFalse("the first's, named", new ContinueWatching.Lists(none, none, none, ContinueWatching.FIRST_PROFILE).profileUnconfirmed());
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        withProfiles();
+        ContinueWatching.Lists sams = ContinueWatching.query(app, "2");
+        assertEquals("2", sams.profile);
+        assertFalse("rows name the profile that answered", sams.profileUnconfirmed());
+    }
+
+    /**
+     * The chosen profile was deleted in FirePlayer while the first's list is empty: the empty answer can't say whose it
+     * is, so the profiles are asked once; the saved one is let go and the first's changes are the ones watched.
+     */
+    @Test
+    public void deletedProfileWithEmptyFirstListIsLetGoAndFirstWatched() throws Exception {
+        withFirePlayer();
+        FakeFirePlayer.rows.clear();
+        FakeFirePlayer.movieRows.clear();
+        FakeFirePlayer.showRows.clear();
+        FakeFirePlayer.profiles = java.util.Arrays.asList(FakeFirePlayer.profile("1", "Max", true),
+                FakeFirePlayer.profile("2", "Sam", false));
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        HomeSettings settings = new HomeSettings(app);
+        settings.setFireplayerProfile("3");
+        open(MOVIES);
+        assertTrue("the profiles were asked", FakeFirePlayer.profileQueries >= 1);
+        assertNull("the deleted profile is let go", settings.fireplayerProfile());
+        org.robolectric.shadows.ShadowContentResolver resolver = shadowOf(app.getContentResolver());
+        assertEquals("the first's changes are watched", 1,
+                resolver.getContentObservers(FirePlayer.items(FirePlayer.V1)).size());
+        assertEquals(0, resolver.getContentObservers(ContinueWatching.changesOf(FirePlayer.V1, "3")).size());
+    }
+
+    @Test
+    public void listedProfileWithEmptyListIsKept() throws Exception {
+        withProfiles();
+        FakeFirePlayer.profileRows.clear();
+        android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
+        HomeSettings settings = new HomeSettings(app);
+        settings.setFireplayerProfile("2");
+        open(MOVIES);
+        assertEquals("still listed: kept", "2", settings.fireplayerProfile());
+        org.robolectric.shadows.ShadowContentResolver resolver = shadowOf(app.getContentResolver());
+        assertEquals(1, resolver.getContentObservers(ContinueWatching.changesOf(FirePlayer.V1, "2")).size());
+    }
+
+    @Test
     public void answerWithoutProfileColumnIsTheFirst() {
         android.content.Context app = org.robolectric.RuntimeEnvironment.getApplication();
         withFirePlayer();

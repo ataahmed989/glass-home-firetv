@@ -1779,6 +1779,8 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         String profile = settings.fireplayerProfile();
         runOff(worker, () -> {
             ContinueWatching.Lists lists = ContinueWatching.query(this, profile);
+            // Another profile's empty list: FirePlayer still lists it, or it was deleted there (let go of below)
+            List<ContinueWatching.Profile> listed = lists != null && lists.profileUnconfirmed() ? ContinueWatching.profiles(this) : null;
             main.post(() -> {
                 if (generation != continueGeneration || isDestroyed()) return;
                 // The query chose the FirePlayer, and FirePlayer the profile: their list is the one watched (a compare, as a rule)
@@ -1791,6 +1793,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                     return;
                 }
                 continueRetries = 0;
+                if (listed != null) fireplayerProfilesAnswered(listed);
                 showContinue(lists);
                 lookUpContinueArt(lists.all());
             });
@@ -2936,6 +2939,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         if (real && saved != null && !listed) {
             settings.setFireplayerProfile(null);
             continueStale = true;   // FirePlayer already answers the first's for it; asked again as Home next shows it
+            continueWatcher.answered(null);   // the first's changes are the ones watched from now
         }
         if (got.equals(fireplayerProfiles)) return;
         fireplayerProfiles = Collections.unmodifiableList(new ArrayList<>(got));
