@@ -43,7 +43,9 @@ no ads and no sponsored rows.
   settings. The stack turns only
   when asked, with Play/Pause while it has focus, and stays where it was left.
 - **Home Screen settings** (from the avatar): background, widgets, Sources look, Sleep, Home
-  button, Hold Menu for FirePlayer, Clear Cache (Glass Home's own cache) and updates.
+  button, Hold Menu for FirePlayer, the TMDB API key, Clear Cache (Glass Home's own cache) and
+  updates. The highlight and the list glide (the focused row stays in the middle), and Up or Down
+  past either end goes round to the other, as in FirePlayer; held, they stop at the ends.
 - **Control Center** from the status capsule: Sleep, Sleep Timer, Wi-Fi, Bluetooth, and
   shortcuts to screen mirroring, accessibility, display settings and Home Screen settings,
   laid out on the grid of a Figma Community kit of the iOS 26 Control Center.
@@ -129,10 +131,17 @@ without it are signed with the machine's debug key. Glass Home looks for a newer
 most every 6 hours, and offers it once; Home Screen settings > Updates looks again. Update downloads
 it and opens Fire OS's installer, which asks before installing.
 
-**TMDB token** (for Movies, TV Shows and featured titles): copy
-`launcher/app/src/main/assets/apps.json`, put the token in `tmdb_api_key`, and write it into the
-launcher's private files (Fire OS lets ADB into no other folder of the app; this works because its
-builds are debuggable):
+**TMDB API key** (for Movies, TV Shows and featured titles): on the TV, Home Screen settings >
+TMDB API Key. Type or paste the API key (v3) or the API Read Access Token (v4) from
+themoviedb.org > Settings > API; the Fire TV app on a phone is the easiest way to type it. Glass
+Home checks it with TMDB before keeping it (a key TMDB turns down isn't kept; if TMDB can't be
+reached, it's kept anyway), in a file of its own in the app's private files, which wins over
+apps.json's key. The window never shows a saved key again: a new one replaces it, and Remove Key
+takes it away.
+
+Or over ADB: copy `launcher/app/src/main/assets/apps.json`, put the key in `tmdb_api_key`, and
+write it into the launcher's private files (Fire OS lets ADB into no other folder of the app; this
+works because its builds are debuggable). A key typed in Settings wins over this one:
 
 ```sh
 adb shell "run-as app.glasshome.launcher sh -c 'mkdir -p files && cat > files/apps.json && chmod 600 files/apps.json'" < apps.json
@@ -145,7 +154,7 @@ It stays on the TV; never commit it. The same file sets the app order, hidden ap
 
 | Key | Does |
 | --- | --- |
-| Arrows | Move focus. Held, they step at a steady rate. |
+| Arrows | Move focus. Held, they step at a steady rate. In Home Screen settings a press past either end goes round to the other (held, they stop there). |
 | Select | Opens the focused app, title, game or widget (once per press). |
 | ☰ Menu | To the tab bar, closing anything open; again to go back down (on release). Held, from any app: opens FirePlayer (FirePlayer 2.0 when installed) (Home Screen settings > Remote). |
 | Back | Closes what is open, then steps back toward Home. |

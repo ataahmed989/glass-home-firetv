@@ -118,12 +118,12 @@ public class WidgetsTest {
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
         assertEquals(Zone.SETTINGS, h.zone());
-        while (h.panel.focusedIndex() < 9) h.press(KEYCODE_DPAD_DOWN);
-        assertEquals("Glances", h.panel.option(9).title);
+        while (h.panel.focusedIndex() < 10) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals("Glances", h.panel.option(10).title);
         h.press(KEYCODE_DPAD_CENTER);
-        assertTrue(h.panel.option(9).checked);
-        assertFalse(h.panel.option(8).checked);
-        assertTrue("the background choice is untouched", h.panel.option(4).checked);
+        assertTrue(h.panel.option(10).checked);
+        assertFalse(h.panel.option(9).checked);
+        assertTrue("the background choice is untouched", h.panel.option(5).checked);
         h.capture("settings-widgets.png");
         h.back();
         h.back();

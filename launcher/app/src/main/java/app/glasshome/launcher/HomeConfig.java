@@ -32,6 +32,11 @@ final class HomeConfig {
     final List<String> favoriteTeams = new ArrayList<>();
 
     private HomeConfig(JSONObject json) {
+        this(json, null);
+    }
+
+    /** With {@code savedKey}, the TMDB key typed in Settings (null if none was), in place of apps.json's. */
+    private HomeConfig(JSONObject json, String savedKey) {
         JSONArray teams = json.optJSONArray("favorite_teams");
         if (teams == null) favoriteTeams.addAll(Sports.DEFAULT_TEAMS);
         for (int i = 0; teams != null && i < teams.length(); i++) favoriteTeams.add(teams.optString(i));
@@ -42,16 +47,17 @@ final class HomeConfig {
         blurGlass = !"tint".equals(json.optString("glass", "blur"));
         reduceMotion = json.optBoolean("reduce_motion", false);
         profileInitial = json.optString("profile_initial", "");
-        tmdbApiKey = json.optString("tmdb_api_key", "").trim();
+        tmdbApiKey = savedKey != null ? savedKey : json.optString("tmdb_api_key", "").trim();
     }
 
     static HomeConfig load(Context context) {
         File external = context.getExternalFilesDir(null);
         File[] custom = {new File(context.getFilesDir(), "apps.json"), external == null ? null : new File(external, "apps.json")};
+        String saved = savedTmdbKey(context);
         try {
             for (File f : custom) {
                 if (f != null && f.isFile()) {
-                    HomeConfig config = new HomeConfig(new JSONObject(read(new FileInputStream(f))));
+                    HomeConfig config = new HomeConfig(new JSONObject(read(new FileInputStream(f))), saved);
                     try {
                         config.placeNewApps(new HomeConfig(new JSONObject(read(context.getAssets().open("apps.json")))).order);
                     } catch (Exception e) {
@@ -60,14 +66,36 @@ final class HomeConfig {
                     return config;
                 }
             }
-            return new HomeConfig(new JSONObject(read(context.getAssets().open("apps.json"))));
+            return new HomeConfig(new JSONObject(read(context.getAssets().open("apps.json"))), saved);
         } catch (Exception e) {
             try {
-                return new HomeConfig(new JSONObject(read(context.getAssets().open("apps.json"))));
+                return new HomeConfig(new JSONObject(read(context.getAssets().open("apps.json"))), saved);
             } catch (Exception fatal) {
-                return new HomeConfig(new JSONObject());
+                return new HomeConfig(new JSONObject(), saved);
             }
         }
+    }
+
+    /**
+     * The TMDB key typed in Home Screen settings lives in a file of its own in the app's private files, not in a copy
+     * of apps.json (which would hold back the bundled order and options from then on). It wins over apps.json's key;
+     * empty, the key was removed there.
+     */
+    private static final String TMDB_KEY_FILE = "tmdb_api_key";
+
+    private static String savedTmdbKey(Context context) {
+        File f = new File(context.getFilesDir(), TMDB_KEY_FILE);
+        if (!f.isFile()) return null;
+        try {
+            return read(new FileInputStream(f)).trim();
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    /** Keeps the key typed in Settings ("" once it's removed there), whole or not at all. */
+    static void saveTmdbKey(Context context, String key) throws IOException {
+        Net.write(new File(context.getFilesDir(), TMDB_KEY_FILE), key.trim().getBytes(StandardCharsets.UTF_8));
     }
 
     /**

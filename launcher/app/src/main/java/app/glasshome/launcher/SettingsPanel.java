@@ -11,6 +11,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.view.Choreographer;
 import android.view.View;
 
 import java.util.ArrayList;
@@ -20,6 +21,10 @@ import java.util.List;
  * Home-screen settings, opened from the profile capsule: a "Featured titles" switch and the
  * constant background, chosen from the user's images with a preview of each. Up/Down move, Select
  * toggles or chooses, Back closes. It is the only focus target while open.
+ *
+ * <p>It moves as FirePlayer's lists do: the white highlight glides to the next row and the list
+ * glides to keep it in the middle, both critically damped and keeping their speed when the next
+ * press comes mid-way. A press past either end goes round to the other; a held key stops there.
  */
 final class SettingsPanel extends View {
     static final class Option {
@@ -82,6 +87,16 @@ final class SettingsPanel extends View {
     private final List<Option> options = new ArrayList<>();
     private Listener listener;
     private int focused;
+    // Where each row sits in the list (from its top, before scrolling), worked out when the rows change
+    private float[] rowY = new float[0], rowHs = new float[0];
+    private boolean[] headed = new boolean[0];
+    private float listH;
+    // The list's scroll and the highlight's place and height glide to where focus is
+    private final Glide scroll = new Glide(SCROLL_OMEGA), highlightY = new Glide(HIGHLIGHT_OMEGA),
+            highlightH = new Glide(HIGHLIGHT_OMEGA);
+    private final Choreographer.FrameCallback frame = this::onFrame;
+    private boolean framing;
+    private long lastFrameNanos;
 
     SettingsPanel(Context context, Glass glass) {
         super(context);
@@ -115,14 +130,37 @@ final class SettingsPanel extends View {
         listener = l;
     }
 
-    /** Rebuilds the list and puts focus on {@code start} (or the nearest available row). */
+    /** Rebuilds the list and puts focus on {@code start} (or the nearest available row below it), there at once. */
     void setOptions(List<Option> list, int start) {
         options.clear();
         options.addAll(list);
-        scroll = 0;
+        layoutRows();
         focused = Math.max(0, Math.min(start, options.size() - 1));
-        if (!options.isEmpty() && !options.get(focused).enabled) moveFocus(1);
-        invalidate();
+        if (!options.isEmpty() && !options.get(focused).enabled) moveFocus(1, false);
+        retarget(true, true);
+    }
+
+    /** Where each row sits, with a heading wherever the group changes; a row with nothing under its title is one line. */
+    private void layoutRows() {
+        int n = options.size();
+        rowY = new float[n];
+        rowHs = new float[n];
+        headed = new boolean[n];
+        float sectionH = Ui.px(46), y = 0;
+        String last = null;
+        for (int i = 0; i < n; i++) {
+            Option o = options.get(i);
+            String group = groupOf(o.section);
+            if (!group.equals(last)) {
+                y += sectionH;
+                headed[i] = true;
+                last = group;
+            }
+            rowY[i] = y;
+            rowHs[i] = rowHeight(o);
+            y += rowHs[i];
+        }
+        listH = y;
     }
 
     boolean isOpen() {
@@ -137,19 +175,172 @@ final class SettingsPanel extends View {
         return options.size();
     }
 
-        Option option(int index) {
+    Option option(int index) {
         return options.get(index);
     }
 
     /** Moves within the list, skipping options that are unavailable; stops at the ends. */
     void moveFocus(int delta) {
+        moveFocus(delta, false);
+    }
+
+    /**
+     * Moves within the list, skipping options that are unavailable. With {@code wrap} (a fresh press) a step past
+     * either end goes round to the other, as FirePlayer's lists do; without it (a held key) it stops at the end rather
+     * than spinning round and round. Whether focus moved.
+     */
+    boolean moveFocus(int delta, boolean wrap) {
+        int n = options.size();
+        if (n == 0) return false;
         int i = focused;
-        do {
+        boolean wrapped = false;
+        for (int steps = 0; steps < n; steps++) {
             i += delta;
-        } while (i >= 0 && i < options.size() && !options.get(i).enabled);
-        if (i >= 0 && i < options.size()) {
-            focused = i;
+            if (i < 0 || i >= n) {
+                if (!wrap) return false;
+                i = (i + n) % n;
+                wrapped = true;
+            }
+            if (options.get(i).enabled) break;
+        }
+        if (i == focused || !options.get(i).enabled) return false;
+        focused = i;
+        // Round to the other end, the highlight is there at once and the list glides back to it
+        retarget(false, wrapped);
+        return true;
+    }
+
+    /** The highlight's top within the list now, and where it is going (tests). */
+    float highlightTop() {
+        return highlightY.value;
+    }
+
+    float highlightTarget() {
+        return highlightY.target;
+    }
+
+    /** The list's scroll now, and where it is going (tests). */
+    float scrollNow() {
+        return scroll.value;
+    }
+
+    float scrollTarget() {
+        return scroll.target;
+    }
+
+    /** Whether anything is still gliding. */
+    boolean gliding() {
+        return framing;
+    }
+
+    // ---- Glides -----------------------------------------------------------------------------
+
+    private static final float SCROLL_OMEGA = 20f, HIGHLIGHT_OMEGA = 26f;
+
+    /**
+     * A critically damped glide whose target can move mid-way, keeping its speed (FirePlayer's Spring, solved exactly
+     * per frame, so a slow frame never overshoots).
+     */
+    static final class Glide {
+        final float omega;
+        float value, velocity, target;
+
+        Glide(float omega) {
+            this.omega = omega;
+        }
+
+        void snap(float to) {
+            value = target = to;
+            velocity = 0f;
+        }
+
+        /** Moves on by {@code dt} seconds; false once it has come to rest on its target. */
+        boolean step(float dt) {
+            float x = value - target, k = velocity + omega * x, e = (float) Math.exp(-omega * dt);
+            float nx = (x + k * dt) * e;
+            velocity = (velocity - omega * k * dt) * e;
+            value = target + nx;
+            if (Math.abs(nx) < 0.5f && Math.abs(velocity) < 0.5f * omega) {
+                snap(target);
+                return false;
+            }
+            return true;
+        }
+    }
+
+    /** Points the glides at the focused row (and the scroll that centres it), or puts them there at once. */
+    private void retarget(boolean snapScroll, boolean snapHighlight) {
+        if (options.isEmpty()) {
+            scroll.snap(0);
+            highlightY.snap(0);
+            highlightH.snap(0);
             invalidate();
+            return;
+        }
+        float s = centredScroll();
+        boolean instant = Ui.reducedMotion || !isOpen() || getHeight() == 0;
+        if (snapScroll || instant) scroll.snap(s);
+        else scroll.target = s;
+        if (snapHighlight || instant) {
+            highlightY.snap(rowY[focused]);
+            highlightH.snap(rowHs[focused]);
+        } else {
+            highlightY.target = rowY[focused];
+            highlightH.target = rowHs[focused];
+        }
+        if (!framing && (scroll.value != scroll.target || highlightY.value != highlightY.target
+                || highlightH.value != highlightH.target)) {
+            framing = true;
+            lastFrameNanos = 0;
+            Choreographer.getInstance().postFrameCallback(frame);
+        }
+        invalidate();
+    }
+
+    private void onFrame(long nanos) {
+        if (!framing) return;
+        // A late frame moves it on by at most two frames' worth, so it never leaps
+        float dt = lastFrameNanos == 0 ? FRAME : Math.max(0.001f, Math.min(2 * FRAME, (nanos - lastFrameNanos) / 1e9f));
+        lastFrameNanos = nanos;
+        boolean moving = scroll.step(dt) | highlightY.step(dt) | highlightH.step(dt);
+        invalidate();
+        if (moving && isOpen()) {
+            Choreographer.getInstance().postFrameCallback(frame);
+        } else {
+            framing = false;
+            if (moving) retarget(true, true);   // closed mid-way: where it was going
+        }
+    }
+
+    private static final float FRAME = 1f / 60f;
+
+    /** The scroll that puts the focused row in the middle of the list's window, as far as the list allows. */
+    private float centredScroll() {
+        float view = listView();
+        float s = rowY[focused] + (rowHs[focused] - Ui.px(8)) / 2f - view / 2f;
+        return Math.max(0, Math.min(s, Math.max(0, listH - view)));
+    }
+
+    /** The height of the part of the panel the list shows. */
+    private float listView() {
+        float header = Ui.px(92), footer = Ui.px(20), top = Ui.px(138), margin = Ui.px(40);
+        float panelH = Math.min(header + listH + footer, getHeight() - margin - top);
+        return Math.max(0, panelH - header - footer);
+    }
+
+    @Override
+    protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+        super.onSizeChanged(w, h, oldw, oldh);
+        retarget(true, true);
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        if (visibility != VISIBLE && framing) {
+            framing = false;
+            Choreographer.getInstance().removeFrameCallback(frame);
+            retarget(true, true);
         }
     }
 
@@ -170,61 +361,42 @@ final class SettingsPanel extends View {
     protected void onDraw(Canvas c) {
         c.drawRect(0, 0, getWidth(), getHeight(), scrim);
         float pad = Ui.px(32), sectionH = Ui.px(46), header = Ui.px(92), footer = Ui.px(20);
-        // Where each row sits in the list, with a heading wherever the group changes; a row with nothing to
-        // add under its title is a single line
-        float[] rowY = new float[options.size()], rowHs = new float[options.size()];
-        boolean[] headed = new boolean[options.size()];
-        float listH = 0;
-        String last = null;
-        for (int i = 0; i < options.size(); i++) {
-            Option o = options.get(i);
-            String group = groupOf(o.section);
-            if (!group.equals(last)) {
-                listH += sectionH;
-                headed[i] = true;
-                last = group;
-            }
-            rowY[i] = listH;
-            rowHs[i] = rowHeight(o);
-            listH += rowHs[i];
-        }
         // Hangs under the status capsule, like Control Center; a longer list scrolls inside it
-        float top = Ui.px(138), margin = Ui.px(40);
-        float panelH = Math.min(header + listH + footer, getHeight() - margin - top);
+        float top = Ui.px(138), view = listView();
+        float panelH = header + view + footer;
         float left = getWidth() - Ui.px(56) - Ui.px(640), right = getWidth() - Ui.px(56);
-        float bottom = top + panelH, listTop = top + header, listBottom = bottom - footer, view = listBottom - listTop;
-        // A list taller than the screen scrolls just enough to keep the focused row (and its heading) in view
-        // (with room for the edge fade, so the focused row itself is never faded)
-        float edge = Ui.px(40);
-        if (!options.isEmpty() && focused < rowY.length) {
-            float rowTop = rowY[focused] - (headed[focused] ? sectionH : 0);
-            if (rowTop - scroll < edge) scroll = rowTop - edge;
-            if (rowY[focused] + rowHs[focused] - scroll > view - edge) scroll = rowY[focused] + rowHs[focused] - view + edge;
-        }
-        scroll = Math.max(0, Math.min(scroll, listH - view));
+        float bottom = top + panelH, listTop = top + header, listBottom = bottom - footer;
+        float maxScroll = Math.max(0, listH - view);
+        float scrolled = Math.max(0, Math.min(scroll.value, maxScroll));
         rect.set(left, top, right, bottom);
         glass.draw(c, rect, Ui.px(40), getLeft(), getTop(), 0.35f);
         c.drawText("Home Screen", left + pad, top + Ui.px(62), heading);
 
         int layer = c.saveLayer(left, listTop, right, listBottom, null);
         c.clipRect(left, listTop, right, listBottom);
+        // The white highlight, under the rows, wherever its glide has got to
+        float hiTop = highlightY.value, hiH = highlightH.value;
+        if (!options.isEmpty() && hiH > 0) {
+            float y = listTop + hiTop - scrolled;
+            rect.set(left + Ui.px(16), y, right - Ui.px(16), y + hiH - Ui.px(8));
+            row.setColor(0xF2FFFFFF);
+            c.drawRoundRect(rect, Ui.px(18), Ui.px(18), row);
+        }
         for (int i = 0; i < options.size(); i++) {
             Option o = options.get(i);
-            float y = listTop + rowY[i] - scroll;
+            float y = listTop + rowY[i] - scrolled;
             float rowH = rowHs[i];
             if (headed[i]) {
                 c.drawText(groupOf(o.section), left + pad, y - sectionH + Ui.px(32), section);
             }
             if (y > listBottom || y + rowH < listTop) continue;
-            boolean f = i == focused;
-            rect.set(left + Ui.px(16), y, right - Ui.px(16), y + rowH - Ui.px(8));
-            if (f) {
-                row.setColor(0xF2FFFFFF);
-                c.drawRoundRect(rect, Ui.px(18), Ui.px(18), row);
-            }
-            int ink = f ? 0xFF111317 : (o.enabled ? 0xFFFFFFFF : 0x66FFFFFF);
+            // How much of the row the highlight covers: its ink turns dark as the highlight arrives
+            float covered = Math.min(rowY[i] + rowH, hiTop + hiH) - Math.max(rowY[i], hiTop);
+            float lit = Math.max(0f, Math.min(1f, covered / rowH));
+            boolean f = lit > 0.5f;
+            int ink = mix(o.enabled ? 0xFFFFFFFF : 0x66FFFFFF, 0xFF111317, lit);
             title.setColor(ink);
-            subtitle.setColor(f ? 0xB3111317 : (o.enabled ? 0xA6FFFFFF : 0x4DFFFFFF));
+            subtitle.setColor(mix(o.enabled ? 0xA6FFFFFF : 0x4DFFFFFF, 0xB3111317, lit));
             float textLeft = left + pad + Ui.px(44);
             float textRight = right - pad - (o.toggle ? Ui.px(76) : o.thumb != null ? Ui.px(124) : 0);
             float midY = y + (rowH - Ui.px(8)) / 2f;
@@ -245,20 +417,37 @@ final class SettingsPanel extends View {
                 if (o.thumb != null) drawThumb(c, o.thumb, right - pad - Ui.px(112), midY - Ui.px(32), Ui.px(112), Ui.px(63), f);
             }
         }
-        // Where more of the list lies beyond an edge, the rows fade out into it instead of being cut
+        // Where more of the list lies beyond an edge, the rows fade out into it instead of being cut (the fade
+        // comes in as the list scrolls away from the edge)
         float fade = Ui.px(40);
-        if (scroll > 0.5f) {
-            mask.setShader(new LinearGradient(0, listTop, 0, listTop + fade, 0x00000000, 0xFF000000, Shader.TileMode.CLAMP));
+        float topFade = Math.min(1f, scrolled / fade), bottomFade = Math.min(1f, (maxScroll - scrolled) / fade);
+        if (topFade > 0.01f) {
+            mask.setShader(new LinearGradient(0, listTop, 0, listTop + fade, alpha(1f - topFade), 0xFF000000, Shader.TileMode.CLAMP));
             c.drawRect(left, listTop, right, listTop + fade, mask);
         }
-        if (scroll < listH - view - 0.5f) {
-            mask.setShader(new LinearGradient(0, listBottom - fade, 0, listBottom, 0xFF000000, 0x00000000, Shader.TileMode.CLAMP));
+        if (bottomFade > 0.01f) {
+            mask.setShader(new LinearGradient(0, listBottom - fade, 0, listBottom, 0xFF000000, alpha(1f - bottomFade), Shader.TileMode.CLAMP));
             c.drawRect(left, listBottom - fade, right, listBottom, mask);
         }
         c.restoreToCount(layer);
     }
 
-    private float scroll;
+    private static int alpha(float a) {
+        return Math.round(Math.max(0f, Math.min(1f, a)) * 255f) << 24;
+    }
+
+    /** {@code from} turned {@code t} of the way to {@code to}, channel by channel. */
+    static int mix(int from, int to, float t) {
+        if (t <= 0f) return from;
+        if (t >= 1f) return to;
+        int out = 0;
+        for (int shift = 0; shift < 32; shift += 8) {
+            int a = (from >>> shift) & 0xFF, b = (to >>> shift) & 0xFF;
+            out |= Math.round(a + (b - a) * t) << shift;
+        }
+        return out;
+    }
+
     private final Paint mask = new Paint();
 
     /**

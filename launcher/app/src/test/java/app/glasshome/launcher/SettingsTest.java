@@ -80,29 +80,43 @@ public class SettingsTest {
 
         h.press(KEYCODE_DPAD_CENTER);
         assertEquals(Zone.SETTINGS, h.zone());
-        // Updates, Clear Cache and Restart first; then the featured switch (no token here, so unavailable) and the backgrounds
-        assertFalse(h.panel.option(3).enabled);
-        assertEquals("Night Dunes", h.panel.option(4).title);
-        assertEquals("Glow", h.panel.option(5).title);
-        assertEquals("Blue Apple", h.panel.option(7).title);
+        // Updates, Clear Cache and Restart first; then the TMDB key, the featured switch (no key here, so unavailable)
+        // and the backgrounds
+        assertEquals(HomeActivity.TMDB_ROW, h.panel.option(3).title);
+        assertTrue(h.panel.option(3).enabled);
+        assertEquals("Not set: Movies, TV Shows and featured titles need one", h.panel.option(3).subtitle);
+        assertFalse(h.panel.option(4).enabled);
+        assertEquals("Night Dunes", h.panel.option(5).title);
+        assertEquals("Glow", h.panel.option(6).title);
+        assertEquals("Blue Apple", h.panel.option(8).title);
         assertEquals("starts at the top, on Updates", 0, h.panel.focusedIndex());
-        assertTrue(h.panel.option(4).checked);
+        assertTrue(h.panel.option(5).checked);
         h.press(KEYCODE_DPAD_DOWN);
         assertEquals(1, h.panel.focusedIndex());
         h.press(KEYCODE_DPAD_DOWN);
         assertEquals("Restart Glass Home, beneath Clear Cache", 2, h.panel.focusedIndex());
         assertEquals("Restart Glass Home", h.panel.option(2).title);
         h.press(KEYCODE_DPAD_DOWN);
-        assertEquals("the unavailable switch is skipped", 4, h.panel.focusedIndex());
-        assertEquals("Smart Stack", h.panel.option(8).title);
-        assertEquals("Glances", h.panel.option(9).title);
-        assertTrue("Smart Stack is the default", h.panel.option(8).checked);
-        assertEquals("Tiles", h.panel.option(10).title);
-        assertEquals("List", h.panel.option(11).title);
-        assertFalse("Sleep's permission is not granted here", h.panel.option(12).enabled);
+        assertEquals("the TMDB key, beneath Restart", 3, h.panel.focusedIndex());
+        h.press(KEYCODE_DPAD_DOWN);
+        assertEquals("the unavailable switch is skipped", 5, h.panel.focusedIndex());
+        assertEquals("Smart Stack", h.panel.option(9).title);
+        assertEquals("Glances", h.panel.option(10).title);
+        assertTrue("Smart Stack is the default", h.panel.option(9).checked);
+        assertEquals("Tiles", h.panel.option(11).title);
+        assertEquals("List", h.panel.option(12).title);
+        assertFalse("Sleep's permission is not granted here", h.panel.option(13).enabled);
         assertTrue("Updates, first", h.panel.option(0).action);
-        for (int i = 0; i < 20; i++) h.press(KEYCODE_DPAD_DOWN);
-        assertEquals("stops at the last option", 19, h.panel.focusedIndex());
+        int last = h.panel.optionCount() - 1;
+        assertEquals(20, last);
+        h.hold(KEYCODE_DPAD_DOWN, 4000, 50);
+        assertEquals("a held key stops at the last option", last, h.panel.focusedIndex());
+        h.press(KEYCODE_DPAD_DOWN);
+        assertEquals("a fresh press goes round to the top", 0, h.panel.focusedIndex());
+        h.press(KEYCODE_DPAD_UP);
+        assertEquals("and back round to the bottom", last, h.panel.focusedIndex());
+        h.hold(KEYCODE_DPAD_UP, 4000, 50);
+        assertEquals("a held key stops at the top", 0, h.panel.focusedIndex());
         h.press(KEYCODE_DPAD_LEFT);
         assertEquals(Zone.SETTINGS, h.zone());
 
@@ -125,12 +139,12 @@ public class SettingsTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        while (h.panel.focusedIndex() < 5) h.press(KEYCODE_DPAD_DOWN);
-        assertEquals("Glow", h.panel.option(5).title);
+        while (h.panel.focusedIndex() < 6) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals("Glow", h.panel.option(6).title);
         h.press(KEYCODE_DPAD_CENTER);
         TestHome.settle();
-        assertTrue(h.panel.option(5).checked);
-        assertFalse(h.panel.option(4).checked);
+        assertTrue(h.panel.option(6).checked);
+        assertFalse(h.panel.option(5).checked);
         Bitmap glow = h.stage.current().background;
         assertNotNull(glow);
         assertNotSame(dunes, glow);
@@ -157,11 +171,11 @@ public class SettingsTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        while (h.panel.focusedIndex() < 5) h.press(KEYCODE_DPAD_DOWN);   // Glow, after the chosen Night Dunes
+        while (h.panel.focusedIndex() < 6) h.press(KEYCODE_DPAD_DOWN);   // Glow, after the chosen Night Dunes
         h.press(KEYCODE_DPAD_CENTER);
         TestHome.advance(Ui.CONTENT_FADE_MS + 100);
         TestHome.settle();
-        assertTrue(h.panel.option(5).checked);
+        assertTrue(h.panel.option(6).checked);
         assertNull("the old background is let go", h.stage.hiddenSlide());
 
         h.back();
@@ -195,14 +209,15 @@ public class SettingsTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        assertTrue(h.panel.option(3).enabled);
-        assertTrue("on by default", h.panel.option(3).checked);
-        while (h.panel.focusedIndex() < 3) h.press(KEYCODE_DPAD_DOWN);
-        assertEquals(3, h.panel.focusedIndex());
+        assertEquals("Set: select to change it", h.panel.option(3).subtitle);
+        assertTrue(h.panel.option(4).enabled);
+        assertTrue("on by default", h.panel.option(4).checked);
+        while (h.panel.focusedIndex() < 4) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals(4, h.panel.focusedIndex());
         h.press(KEYCODE_DPAD_CENTER);
-        assertFalse(h.panel.option(3).checked);
+        assertFalse(h.panel.option(4).checked);
         assertFalse(h.activity.getSharedPreferences("home", 0).getBoolean("featured", true));
-        assertTrue("choosing the switch leaves the background choice alone", h.panel.option(4).checked);
+        assertTrue("choosing the switch leaves the background choice alone", h.panel.option(5).checked);
     }
 
     /**
@@ -220,11 +235,11 @@ public class SettingsTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        assertEquals("Home Button Opens Glass Home", h.panel.option(14).title);
-        assertTrue(h.panel.option(14).enabled);
-        assertFalse(h.panel.option(14).checked);
-        while (h.panel.focusedIndex() < 14) h.press(KEYCODE_DPAD_DOWN);
-        assertEquals(14, h.panel.focusedIndex());
+        assertEquals("Home Button Opens Glass Home", h.panel.option(15).title);
+        assertTrue(h.panel.option(15).enabled);
+        assertFalse(h.panel.option(15).checked);
+        while (h.panel.focusedIndex() < 15) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals(15, h.panel.focusedIndex());
         h.press(KEYCODE_DPAD_CENTER);
 
         assertTrue(new HomeSettings(app).homeButtonOpensGlassHome());
@@ -368,7 +383,7 @@ public class SettingsTest {
         TestHome h = new TestHome();
         openSettings(h);
         assertTrue(profileRows(h).isEmpty());
-        assertEquals("stops at the last option, as before", 19, h.panel.optionCount() - 1);
+        assertEquals("no rows added for it", 20, h.panel.optionCount() - 1);
     }
 
     @Test
