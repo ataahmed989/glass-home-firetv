@@ -458,7 +458,7 @@ public class DetailsWindowTest {
         TestHome h = home(new TestHome());
         toCard(h, 1);
         DetailsWindow w = details(h);
-        assertEquals("More details need a TMDB token, which isn't set.", w.status());
+        assertEquals("More details need a TMDB API key: add one in Home Screen settings.", w.status());
         assertEquals("2026  ·  Movie", w.meta());
         assertEquals(java.util.Arrays.asList("SOURCE tv.example.com:8080"), facts(w));
         h.back();

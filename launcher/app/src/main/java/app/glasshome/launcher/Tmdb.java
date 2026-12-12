@@ -168,6 +168,38 @@ final class Tmdb {
         return key.length() > 40;
     }
 
+    /** What TMDB said to a key: it works, it was turned down, or TMDB couldn't be asked. */
+    static final int KEY_OK = 0, KEY_REFUSED = 1, KEY_UNCHECKED = 2;
+
+    /**
+     * A key as typed or pasted, tidied: no spaces or line breaks, no quotes round it, no "Bearer " or "api_key=" in
+     * front (as TMDB's own examples show it).
+     */
+    static String cleanKey(String typed) {
+        if (typed == null) return "";
+        String k = typed.trim();
+        if (k.regionMatches(true, 0, "Authorization:", 0, 14)) k = k.substring(14).trim();
+        if (k.regionMatches(true, 0, "Bearer ", 0, 7)) k = k.substring(7);
+        if (k.regionMatches(true, 0, "api_key=", 0, 8)) k = k.substring(8);
+        k = k.replaceAll("\\s+", "");
+        while (!k.isEmpty() && "\"'`".indexOf(k.charAt(0)) >= 0) k = k.substring(1);
+        while (!k.isEmpty() && "\"'`".indexOf(k.charAt(k.length() - 1)) >= 0) k = k.substring(0, k.length() - 1);
+        return k;
+    }
+
+    /** Asks TMDB whether {@code key} works (its configuration, the cheapest call); never cached, never logged. */
+    static int checkKey(Context context, String key) {
+        Tmdb t = new Tmdb(context, key);
+        try {
+            Net.get(t.url("configuration", null), t.bearer() ? key : null);
+            return KEY_OK;
+        } catch (Net.HttpError e) {
+            return e.lasting() ? KEY_REFUSED : KEY_UNCHECKED;
+        } catch (Exception e) {
+            return KEY_UNCHECKED;
+        }
+    }
+
     String url(String path, String query) {
         StringBuilder u = new StringBuilder(API).append(path).append("?language=en-US");
         if (query != null && !query.isEmpty()) u.append('&').append(query);

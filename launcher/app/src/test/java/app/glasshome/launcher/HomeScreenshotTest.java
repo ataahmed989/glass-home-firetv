@@ -63,7 +63,7 @@ public class HomeScreenshotTest {
         TestHome h = new TestHome();
         h.loadSampleWeather();
         TestHome.settle();
-        for (int i = 4; i <= 7; i++) {   // the backgrounds, after Updates, Clear Cache, Restart and the featured switch
+        for (int i = 5; i <= 8; i++) {   // the backgrounds, after Updates, Clear Cache, Restart, the TMDB key and the featured switch
             h.press(KEYCODE_DPAD_UP);
             h.press(KEYCODE_DPAD_UP);
             h.press(KEYCODE_DPAD_RIGHT);   // from Control Center to the avatar
@@ -72,11 +72,11 @@ public class HomeScreenshotTest {
             while (h.panel.focusedIndex() > i) h.press(KEYCODE_DPAD_UP);
             h.press(KEYCODE_DPAD_CENTER);
             TestHome.settle();
-            if (i == 5) h.capture("settings-panel.png");
+            if (i == 6) h.capture("settings-panel.png");
             h.back();
             h.back();
             TestHome.settle();
-            h.capture(String.format("background-%d.png", i));
+            h.capture(String.format("background-%d.png", i - 1));
         }
     }
 

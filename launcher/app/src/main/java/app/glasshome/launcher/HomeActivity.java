@@ -105,7 +105,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     /** Glass Home first shown (not back from an app): nothing is in use yet, so its first fetch isn't put off. */
     private static final long FIRST_REFRESH_MS = 600;
 
-    enum Zone { GRID, HERO, WEATHER, CAPSULE, OVERLAY, SETTINGS, TABS, PAGE, PAGE_DETAIL, CONTROL, SOURCE, SOURCES, UPDATE, TILE_MENU, HOME_ROW,
+    enum Zone { GRID, HERO, WEATHER, CAPSULE, OVERLAY, SETTINGS, KEY, TABS, PAGE, PAGE_DETAIL, CONTROL, SOURCE, SOURCES, UPDATE, TILE_MENU, HOME_ROW,
         DETAILS, EPISODES }
 
     static final int HOME = 0, MOVIES = 1, TV = 2, SPORTS = 3;
@@ -273,6 +273,8 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     private SourceButton sourceButton;
     private SourcesPanel sources;
     private Glass promptGlass;
+    /** Where the TMDB API key is typed, over Home Screen settings. */
+    private TmdbKeyWindow keyWindow;
     private UpdatePrompt prompt;
     /**
      * Glass Home looks for an update when it starts and, should the TV stay on, when Home comes back
@@ -592,6 +594,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         switch (zone()) {
             case OVERLAY:
             case SETTINGS:
+            case KEY:
             case CONTROL:
             case SOURCES:
             case PAGE_DETAIL:
@@ -869,6 +872,24 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         promptGlass = new Glass(config.blurGlass, 0xE62A2E36);
         prompt = new UpdatePrompt(this, promptGlass);
         root.addView(prompt, match());
+        keyWindow = new TmdbKeyWindow(this, promptGlass);
+        keyWindow.setListener(new TmdbKeyWindow.Listener() {
+            @Override
+            public void onSave(String typed) {
+                saveTmdbKey(typed);
+            }
+
+            @Override
+            public void onRemove() {
+                removeTmdbKey();
+            }
+
+            @Override
+            public void onCancel() {
+                closeKeyWindow();
+            }
+        });
+        root.addView(keyWindow, match());
         current = this;
         return root;
     }
@@ -1317,6 +1338,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         // Open panels drew their glass with the old frost (an invalidate on one that isn't shown does nothing)
         control.invalidate();
         panel.invalidate();
+        keyWindow.invalidate();
         sources.invalidate();
         prompt.invalidate();
     }
@@ -1688,7 +1710,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         final int generation = ++pageGeneration[p];
         final Set<String> installed = installedKeys();
         if (p != SPORTS && config.tmdbApiKey.isEmpty()) {
-            sp.setMessage(sp.name + " needs a TMDB token in apps.json");
+            sp.setMessage(sp.name + " needs a TMDB API key: add one in Home Screen settings");
             return;
         }
         if (!sp.hasModel()) sp.setMessage("Loading " + sp.name + "…");
@@ -2161,7 +2183,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     // ---- A Continue Watching title's details and episodes ------------------------------------
 
     private static final String TMDB_UNREACHABLE = "Couldn't reach TMDB just now.";
-    private static final String TMDB_NO_TOKEN = "More details need a TMDB token, which isn't set.";
+    private static final String TMDB_NO_TOKEN = "More details need a TMDB API key: add one in Home Screen settings.";
 
     /**
      * Details, on a Continue Watching card's menu: the details window comes in over the card (which keeps focus
@@ -2630,6 +2652,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 detail.animate().cancel();
                 detail.setVisibility(View.GONE);
                 break;
+            case KEY:
+                keyWindow.close();
+                // and Settings under it
             case SETTINGS:
                 panel.animate().cancel();
                 panel.setVisibility(View.GONE);
@@ -2688,6 +2713,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         if (tileMenu.isOpen()) return Zone.TILE_MENU;
         if (episodesWindow != null && episodesWindow.isOpen()) return Zone.EPISODES;
         if (infoWindow != null && infoWindow.isOpen()) return Zone.DETAILS;
+        if (keyWindow.isOpen()) return Zone.KEY;
         if (panel.isOpen()) return Zone.SETTINGS;
         if (sources.isOpen()) return Zone.SOURCES;
         if (control.isOpen()) return Zone.CONTROL;
@@ -2847,8 +2873,11 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         // Only what the title doesn't already say goes under it: a state, or why a switch can't be used
         options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", ""));
         options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, ""));
+        // Movies, TV Shows and featured titles all need the key, so it comes before them
+        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW,
+                tmdb ? "Set: select to change it" : "Not set: Movies, TV Shows and featured titles need one"));
         options.add(SettingsPanel.Option.toggle("FEATURED TITLES", "Featured on streaming apps",
-                tmdb ? "" : "Needs a TMDB token, which isn't set",
+                tmdb ? "" : "Needs a TMDB API key (above)",
                 tmdb, featuredTitles()));
         for (Backgrounds.Entry e : backgrounds) {
             boolean isChosen = chosen != null && e.name.equals(chosen.name);
@@ -2976,9 +3005,98 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     }
 
     private void closeSettings() {
+        if (keyWindow.isOpen()) keyWindow.close();
         panel.animate().cancel();
         panel.setVisibility(View.GONE);
         focusCapsule();
+    }
+
+    // ---- TMDB API key -----------------------------------------------------------------------
+
+    static final String TMDB_SECTION = "TMDB", TMDB_ROW = "TMDB API Key";
+    /** Bumped as the key window opens or closes, so a check that comes back late finds it isn't wanted. */
+    private int keyCheckGeneration;
+
+    private void openKeyWindow() {
+        keyCheckGeneration++;
+        // The window sits high on the screen: Fire TV's keyboard comes up over Home, which stays where it is
+        getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
+        keyWindow.open(!config.tmdbApiKey.isEmpty());
+    }
+
+    private void closeKeyWindow() {
+        keyCheckGeneration++;
+        keyWindow.close();
+        if (panel.isOpen()) panel.requestFocus();
+        else focusCapsule();
+    }
+
+    /**
+     * Save: the key as typed or pasted (tidied), checked with TMDB first. A key TMDB turns down stays in the field to be
+     * put right; when TMDB can't be reached it's kept anyway, and the pages say so if it's wrong. The key itself is
+     * never logged or shown again.
+     */
+    private void saveTmdbKey(String typed) {
+        String key = Tmdb.cleanKey(typed);
+        if (key.isEmpty()) {
+            keyWindow.setStatus("Type or paste the key first", true);
+            return;
+        }
+        if (key.length() < 16) {
+            keyWindow.setStatus("That's too short for a TMDB key", true);
+            return;
+        }
+        int generation = ++keyCheckGeneration;
+        keyWindow.setBusy(true);
+        keyWindow.setStatus("Checking the key with TMDB…", false);
+        runOff(pagesNet, () -> {
+            int verdict = Tmdb.checkKey(this, key);
+            main.post(() -> keyChecked(generation, key, verdict));
+        });
+    }
+
+    private void keyChecked(int generation, String key, int verdict) {
+        if (isDestroyed() || generation != keyCheckGeneration || !keyWindow.isOpen()) return;
+        keyWindow.setBusy(false);
+        if (verdict == Tmdb.KEY_REFUSED) {
+            keyWindow.setStatus("TMDB didn't accept that key. Check it and try again", true);
+            return;
+        }
+        if (!keepTmdbKey(key)) return;
+        Toast.makeText(this, verdict == Tmdb.KEY_OK ? "TMDB key saved"
+                : "TMDB key saved. TMDB couldn't be reached to check it", Toast.LENGTH_LONG).show();
+    }
+
+    private void removeTmdbKey() {
+        keyCheckGeneration++;
+        if (keepTmdbKey("")) Toast.makeText(this, "TMDB key removed", Toast.LENGTH_SHORT).show();
+    }
+
+    /** Keeps {@code key} ("" for none), and everything that uses it starts using it; false if it couldn't be kept. */
+    private boolean keepTmdbKey(String key) {
+        try {
+            HomeConfig.saveTmdbKey(this, key);
+        } catch (java.io.IOException e) {
+            keyWindow.setBusy(false);
+            keyWindow.setStatus("The key couldn't be saved", true);
+            return false;
+        }
+        config = HomeConfig.load(this);
+        keyWindow.close();
+        // Settings again, focus still on the key's row, which now says whether one is set
+        if (panel.isOpen()) {
+            List<SettingsPanel.Option> options = settingsOptions();
+            int at = 0;
+            for (int i = 0; i < options.size(); i++) if (TMDB_SECTION.equals(options.get(i).section)) at = i;
+            panel.setOptions(options, at);
+            panel.requestFocus();
+        } else {
+            focusCapsule();
+        }
+        // Movies and TV Shows load with it as they're next shown (the one on screen at once); featured titles come back
+        if (page == MOVIES || page == TV) loadPage(page);
+        representCurrentApp();
+        return true;
     }
 
     // ---- Arranging apps ---------------------------------------------------------------------
@@ -3427,6 +3545,10 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     }
 
     private void onSettingChosen(SettingsPanel.Option option) {
+        if (option.action && TMDB_SECTION.equals(option.section)) {
+            openKeyWindow();
+            return;
+        }
         if (option.action && option.section.equals("APPS")) {
             closeSettings();
             if (option.title.equals("Hidden Apps")) showHiddenApps();
@@ -3529,6 +3651,11 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 case OVERLAY:
                     if (detail.isOpen()) detail.requestFocus();
                     else focusWeather();
+                    break;
+                case KEY:
+                    if (keyWindow.isOpen()) keyWindow.focusField();
+                    else if (panel.isOpen()) panel.requestFocus();
+                    else focusCapsule();
                     break;
                 case SETTINGS:
                     if (panel.isOpen()) panel.requestFocus();
@@ -3742,8 +3869,12 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             case OVERLAY:
                 return;   // arrows stay inside the overlay; Back closes it
             case SETTINGS:
-                if (direction == View.FOCUS_UP) panel.moveFocus(-1);
-                else if (direction == View.FOCUS_DOWN) panel.moveFocus(1);
+                // A fresh press past either end goes round to the other; a held key stops there (as in FirePlayer)
+                if (direction == View.FOCUS_UP) panel.moveFocus(-1, freshPress);
+                else if (direction == View.FOCUS_DOWN) panel.moveFocus(1, freshPress);
+                return;
+            case KEY:
+                keyWindow.move(direction);
                 return;
             case PAGE_DETAIL:
                 if (direction == View.FOCUS_LEFT) titleDetail.left();
@@ -3906,6 +4037,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             case SETTINGS:
                 panel.choose();
                 return;
+            case KEY:
+                keyWindow.choose();
+                return;
             case CAPSULE:
                 if (capsule.item() == ClockCapsule.CONTROL) openControlCenter();
                 else openSettings();
@@ -3981,6 +4115,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 return;
             case SETTINGS:
                 closeSettings();
+                return;
+            case KEY:
+                closeKeyWindow();
                 return;
             case CONTROL:
                 closeControlCenter();
@@ -4376,6 +4513,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         cancelLinkWait();
         dropArranging();
         // Everything changes at once, under the snapshot of Home that covers the trip back (see HomeSnapshot)
+        if (keyWindow.isOpen()) keyWindow.close();
         if (panel.isOpen()) {
             panel.animate().cancel();
             panel.setVisibility(View.GONE);
