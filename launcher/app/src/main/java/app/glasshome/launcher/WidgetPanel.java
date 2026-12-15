@@ -830,7 +830,7 @@ final class WidgetPanel extends View {
         String hijri = hijriFor(now, zone);
         String method = PrayerTimes.Method.of(settings.prayerMethod()).label + (settings.prayerHanafi() ? " · Hanafi" : "");
         text(400, 13, 0x8CFFFFFF, Paint.Align.CENTER);
-        draw(c, (hijri.isEmpty() ? "" : hijri + "  ·  ") + method, cx - (w - Ui.px(40)) / 2f, Ui.px(448), w - Ui.px(40));
+        draw(c, (hijri.isEmpty() ? "" : hijri + "  ·  ") + method, cx, Ui.px(448), w - Ui.px(40));   // centred
     }
 
     /** The next prayer: its name, time and how long until it. */
