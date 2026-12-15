@@ -136,8 +136,19 @@ TMDB API Key. Type or paste the API key (v3) or the API Read Access Token (v4) f
 themoviedb.org > Settings > API; the Fire TV app on a phone is the easiest way to type it. Glass
 Home checks it with TMDB before keeping it (a key TMDB turns down isn't kept; if TMDB can't be
 reached, it's kept anyway), in a file of its own in the app's private files, which wins over
-apps.json's key. The window never shows a saved key again: a new one replaces it, and Remove Key
-takes it away.
+apps.json's key. The window never shows a saved key again: a new one replaces it. A saved key isn't
+removed, only replaced.
+
+**Shared with FirePlayer**: Glass Home and FirePlayer use one TMDB key. Typed in either (here, or
+FirePlayer > Settings > Online subtitles and TMDB API), it's sent to the other at once, and each
+checks again as it opens (Glass Home whenever Home comes back), so it's entered once whichever app was installed
+first. Each keeps its own copy, with the time it was saved: the newer one wins, two from before
+this existed go to FirePlayer's, and an empty one never wins. Both say so: Settings' TMDB row here
+reads "Set, shared with FirePlayer", and FirePlayer's Accounts & services says it's shared with Glass Home. The
+apps talk through each other's provider (FirePlayer's `app.fireplayer.continue`, Glass Home's
+`app.glasshome.launcher.keys`), and each answers, and sends its key to, only the other app as
+signed by its developer (its signing certificate is checked). Updates keep it, as they keep every
+setting.
 
 Or over ADB: copy `launcher/app/src/main/assets/apps.json`, put the key in `tmdb_api_key`, and
 write it into the launcher's private files (Fire OS lets ADB into no other folder of the app; this

@@ -121,6 +121,11 @@
             </intent-filter>
         </activity>
 
+        <!-- The TMDB API key shared with FirePlayer: answers FirePlayer alone, signed by its developer (KeyShareProvider) -->
+        <provider
+            android:name=".KeyShareProvider"
+            android:authorities="app.glasshome.launcher.keys"
+            android:exported="true" />
         <!-- Settings, Restart Glass Home: a moment in a process of its own, while Glass Home's is ended and opened afresh -->
         <activity
             android:name=".RestartActivity"
