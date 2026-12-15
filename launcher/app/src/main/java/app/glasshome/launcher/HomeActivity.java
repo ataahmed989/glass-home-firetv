@@ -105,7 +105,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     /** Glass Home first shown (not back from an app): nothing is in use yet, so its first fetch isn't put off. */
     private static final long FIRST_REFRESH_MS = 600;
 
-    enum Zone { GRID, HERO, WEATHER, CAPSULE, OVERLAY, SETTINGS, KEY, TABS, PAGE, PAGE_DETAIL, CONTROL, SOURCE, SOURCES, UPDATE, TILE_MENU, HOME_ROW,
+    enum Zone { GRID, HERO, WEATHER, CAPSULE, OVERLAY, SETTINGS, TEAMS, KEY, TABS, PAGE, PAGE_DETAIL, CONTROL, SOURCE, SOURCES, UPDATE, TILE_MENU, HOME_ROW,
         DETAILS, EPISODES }
 
     static final int HOME = 0, MOVIES = 1, TV = 2, SPORTS = 3;
@@ -275,6 +275,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     private Glass promptGlass;
     /** Where the TMDB API key is typed, over Home Screen settings. */
     private TmdbKeyWindow keyWindow;
+    private TeamsWindow teamsWindow;
     private UpdatePrompt prompt;
     /**
      * Glass Home looks for an update when it starts and, should the TV stay on, when Home comes back
@@ -594,6 +595,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         switch (zone()) {
             case OVERLAY:
             case SETTINGS:
+            case TEAMS:
             case KEY:
             case CONTROL:
             case SOURCES:
@@ -863,8 +865,33 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         root.addView(control, match());
         panelGlass = new Glass(config.blurGlass, 0xE6181A20);
         panel = new SettingsPanel(this, panelGlass);
-        panel.setListener(this::onSettingChosen);
+        panel.setListener(new SettingsPanel.Listener() {
+            @Override
+            public void onChosen(SettingsPanel.Option option) {
+                onSettingChosen(option);
+            }
+
+            @Override
+            public void onMoved(SettingsPanel.Option moved, List<SettingsPanel.Option> order) {
+                if (STACK_SECTION.equals(moved.section)) saveStackPages();
+            }
+        });
         root.addView(panel, match());
+        teamsWindow = new TeamsWindow(this, panelGlass, pagesNet);
+        teamsWindow.setListener(new TeamsWindow.Listener() {
+            @Override
+            public void onFollowed(List<String> followed) {
+                settings.setFollowedTeams(followed);
+            }
+
+            @Override
+            public void onClosed(boolean changed) {
+                teamsClosed(changed);
+                refreshSettingsRows();
+                panel.requestFocus();
+            }
+        });
+        root.addView(teamsWindow, match());
         sourcesGlass = new Glass(config.blurGlass, 0xE62A2E36);
         sources = new SourcesPanel(this, sourcesGlass);
         sources.setListener(this::onSource);
@@ -1385,6 +1412,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                     showDetail(Sports.feature(g, installed, appNames(installed), true), Sports.CREDIT);
                 }
                 return;
+            case PRAYER:
+                // Everything it has is on the widget already
+                return;
             default:
                 openDetail();
         }
@@ -1397,7 +1427,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     private void refreshMyTeams() {
         main.removeCallbacks(teamsTick);
         teamsFetching = true;
-        final List<String> teams = config.favoriteTeams;
+        final List<String> teams = followedTeams();
         pagesNet.execute(() -> {
             List<Sports.Game> games = new ArrayList<>();
             for (Sports.League league : Sports.leaguesFor(teams)) {
@@ -1714,18 +1744,18 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             try {
                 if (p == SPORTS) {
                     Map<Sports.League, List<Sports.Game>> games = new java.util.LinkedHashMap<>();
-                    for (Sports.League league : Sports.LEAGUES) {
+                    for (Sports.League league : Sports.leaguesToShow(followedTeams())) {
                         try {
                             games.put(league, Sports.fetch(this, league));
                         } catch (Exception e) {
                             games.put(league, new ArrayList<>());
                         }
                     }
-                    model = Sports.page(games, config.favoriteTeams, installed, appNames(installed));
+                    model = Sports.page(games, followedTeams(), installed, appNames(installed));
                     if (model.hero.isEmpty() && model.shelves.isEmpty()) throw new java.io.IOException("no games");
                     List<Sports.Game> all = new ArrayList<>();
                     for (List<Sports.Game> l : games.values()) all.addAll(l);
-                    Sports.Game next = Sports.nextFor(all, config.favoriteTeams);
+                    Sports.Game next = Sports.nextFor(all, followedTeams());
                     main.post(() -> weather.setGame(next));
                 } else {
                     model = Catalog.page(new Tmdb(this, config.tmdbApiKey), p == TV, installed);
@@ -2426,6 +2456,10 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
 
     /** "Open …" on a film or show: into the app at that title when its link is known, otherwise the app. */
     private void open(Object ref, String app) {
+        if (Sports.FIREPLAYER_LIVE.equals(app)) {
+            openFireplayerLive();
+            return;
+        }
         if (!(ref instanceof Tmdb.Title)) {
             launch(app);
             return;
@@ -2463,6 +2497,27 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         }
         linkWait = wait[0];
         main.postDelayed(wait[0], LINK_WAIT_MS);
+    }
+
+    /** FirePlayer's extra naming the page it opens on, and its Live TV page. */
+    static final String FIREPLAYER_TAB = "app.fireplayer.extra.TAB", FIREPLAYER_LIVE_TAB = "live";
+
+    /** Sports' "Open FirePlayer": FirePlayer (the one Glass Home talks to, if it is here) on its Live TV page. */
+    private void openFireplayerLive() {
+        String pkg = FirePlayer.current();
+        AppEntry app = installed.get(pkg);
+        if (app == null) app = installed.get(FirePlayer.V1.equals(pkg) ? FirePlayer.NEXT : FirePlayer.V1);
+        if (app == null) return;
+        Intent intent = new Intent(app.launchIntent)
+                .putExtra(FIREPLAYER_TAB, FIREPLAYER_LIVE_TAB)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        openedFromRow = false;
+        HomeButtonService.opening(app.key);
+        try {
+            startActivity(intent, openingAnimation());
+        } catch (ActivityNotFoundException | SecurityException e) {
+            Toast.makeText(this, app.label + " couldn't be opened", Toast.LENGTH_SHORT).show();
+        }
     }
 
     /** "Open …" stops waiting for its link: Back, Home, or Glass Home left. */
@@ -2650,6 +2705,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             case KEY:
                 keyWindow.close();
                 // and Settings under it
+            case TEAMS:
+                teamsClosed(teamsWindow.close());
+                // and Settings under it
             case SETTINGS:
                 panel.animate().cancel();
                 panel.setVisibility(View.GONE);
@@ -2709,6 +2767,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         if (episodesWindow != null && episodesWindow.isOpen()) return Zone.EPISODES;
         if (infoWindow != null && infoWindow.isOpen()) return Zone.DETAILS;
         if (keyWindow.isOpen()) return Zone.KEY;
+        if (teamsWindow.isOpen()) return Zone.TEAMS;
         if (panel.isOpen()) return Zone.SETTINGS;
         if (sources.isOpen()) return Zone.SOURCES;
         if (control.isOpen()) return Zone.CONTROL;
@@ -2864,15 +2923,17 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         Updater.Release known = Updater.latest;
         options.add(SettingsPanel.Option.action("UPDATES", "Glass Home " + Updater.installedName(this),
                 Updater.isNewer(this, known) ? known.name + " is ready to install"
-                        : known != null ? "Up to date: select to check again" : "Select to check for an update"));
+                        : known != null ? "Up to date: select to check again" : "Select to check for an update")
+                .icon(R.drawable.ic_head_download));
         // Only what the title doesn't already say goes under it: a state, or why a switch can't be used
-        options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", ""));
-        options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, ""));
+        options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", "").icon(R.drawable.ic_trash));
+        options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, "").icon(R.drawable.ic_restart));
         // Movies, TV Shows and featured titles all need the key, so it comes before them
-        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this))));
+        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this)))
+                .icon(R.drawable.ic_key));
         options.add(SettingsPanel.Option.toggle("FEATURED TITLES", "Featured on streaming apps",
                 tmdb ? "" : "Needs a TMDB API key (above)",
-                tmdb, featuredTitles()));
+                tmdb, featuredTitles()).icon(R.drawable.ic_head_star));
         for (Backgrounds.Entry e : backgrounds) {
             boolean isChosen = chosen != null && e.name.equals(chosen.name);
             options.add(SettingsPanel.Option.choice("BACKGROUND", e.title, "", e.name,
@@ -2885,6 +2946,8 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.choice("WIDGETS", "Glances",
                 "", WidgetPanel.GLANCES, null,
                 WidgetPanel.GLANCES.equals(layout)));
+        addStackPages(options);
+        options.add(SettingsPanel.Option.action(SPORTS_SECTION, TEAMS_ROW, teamsSummary()).icon(R.drawable.ic_trophy));
         String sourcesLook = settings.sourcesLook();
         options.add(SettingsPanel.Option.choice("SOURCES", "Tiles",
                 "", SourcesPanel.TILES, null,
@@ -2896,31 +2959,126 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         boolean sleepAvailable = SystemControls.sleepAvailable(this);
         options.add(SettingsPanel.Option.toggle("CONTROL CENTER", "Allow Sleep",
                 sleepAvailable ? "" : "Needs the Home service, set up over ADB",
-                sleepAvailable, SystemControls.canSleep(this)));
+                sleepAvailable, SystemControls.canSleep(this)).icon(R.drawable.ic_sleep));
         options.add(SettingsPanel.Option.toggle("CONTROL CENTER", MEMORY_ROW,
-                "", true, settings.showSystemStats()));
+                "", true, settings.showSystemStats()).icon(R.drawable.ic_server));
         // Glass Home can turn its service back on itself when allowed to (see HomeServiceRecovery)
         boolean redirect = homeButtonServiceOn() || HomeServiceRecovery.allowed(this);
         options.add(SettingsPanel.Option.toggle("HOME BUTTON", "Home Button Opens Glass Home",
                 redirect ? "" : "Turned on during setup over ADB",
-                redirect, redirect && settings.homeButtonOpensGlassHome()));
+                redirect, redirect && settings.homeButtonOpensGlassHome()).icon(R.drawable.ic_home_rail));
         // Held Menu is seen by the Home service, so it needs that too (or the grant to turn it back on)
         boolean fireplayer = HomeButtonService.launchIntent(this, FirePlayer.current()) != null;
         boolean hold = fireplayer && (homeButtonServiceOn() || HomeServiceRecovery.allowed(this));
         options.add(SettingsPanel.Option.toggle("REMOTE", MENU_HOLD_ROW,
                 !fireplayer ? "FirePlayer isn't installed" : hold ? "" : "Needs the Home service, set up over ADB",
-                hold, hold && settings.menuHoldOpensFirePlayer()));
+                hold, hold && settings.menuHoldOpensFirePlayer()).icon(R.drawable.ic_head_remote));
         addFireplayerProfiles(options);
-        options.add(SettingsPanel.Option.toggle("HOME ROW", "Continue Watching on Home", "", true, settings.homeContinue()));
+        options.add(SettingsPanel.Option.toggle("HOME ROW", "Continue Watching on Home", "", true, settings.homeContinue())
+                .icon(R.drawable.ic_head_play));
         Set<String> hiddenHere = settings.hiddenApps();
         options.add(SettingsPanel.Option.action("APPS", "Hidden Apps",
                 hiddenHere.isEmpty() ? "None" : hiddenHere.size() + " hidden: select to show them again",
-                !hiddenHere.isEmpty()));
+                !hiddenHere.isEmpty()).icon(R.drawable.ic_eye_off));
         boolean arranged = !settings.appOrder().isEmpty();
         options.add(SettingsPanel.Option.action("APPS", "Original Order",
-                arranged ? "Puts the apps back in Glass Home's order" : "Hold Select on an app to move it", arranged));
-        options.add(SettingsPanel.Option.action("FIRE OS", "Amazon Apps Turned Off", cleanupSummary()));
+                arranged ? "Puts the apps back in Glass Home's order" : "Hold Select on an app to move it", arranged)
+                .icon(R.drawable.ic_move_top));
+        options.add(SettingsPanel.Option.action("FIRE OS", "Amazon Apps Turned Off", cleanupSummary()).icon(R.drawable.ic_head_tv));
         return options;
+    }
+
+    /** The teams followed: chosen in Settings, else apps.json's, else Glass Home's own. */
+    List<String> followedTeams() {
+        List<String> chosen = settings.followedTeams();
+        return chosen != null ? chosen : config.favoriteTeams;
+    }
+
+    static final String STACK_SECTION = "STACK PAGES", PRAYER_SECTION = "PRAYER TIMES", SPORTS_SECTION = "SPORTS";
+    static final String TEAMS_ROW = "Sports Teams", METHOD_ROW = "Calculation", ASR_ROW = "Asr";
+
+    /**
+     * The Smart Stack's widgets, in their order, each with a switch; held Select moves one. With prayer times on, how
+     * they are reckoned comes after them.
+     */
+    private void addStackPages(List<SettingsPanel.Option> options) {
+        boolean glances = WidgetPanel.GLANCES.equals(settings.widgetLayout());
+        boolean prayerOn = false;
+        for (String entry : settings.stackPages()) {
+            boolean on = !entry.startsWith("-");
+            String name = on ? entry : entry.substring(1);
+            SettingsPanel.Option o;
+            switch (name) {
+                case "WEATHER":
+                    o = SettingsPanel.Option.toggle(STACK_SECTION, "Weather",
+                            glances ? "Conditions, then sunrise and sunset beside them" : "Conditions and the next hours", true, on)
+                            .icon(R.drawable.ic_weather);
+                    break;
+                case "GAME":
+                    o = SettingsPanel.Option.toggle(STACK_SECTION, "Next Game", "Your teams' next or live game", true, on)
+                            .icon(R.drawable.ic_trophy);
+                    break;
+                case "DATE":
+                    o = SettingsPanel.Option.toggle(STACK_SECTION, "Date", glances ? "Today's date" : "With sunrise and sunset", true, on)
+                            .icon(R.drawable.ic_calendar);
+                    break;
+                case "PRAYER":
+                    o = SettingsPanel.Option.toggle(STACK_SECTION, "Prayer Times",
+                            glances ? "The next prayer, in place of sunrise and sunset" : "The next prayer, for " + Weather.PLACE, true, on)
+                            .icon(R.drawable.ic_head_moon);
+                    prayerOn = on;
+                    break;
+                default:
+                    continue;
+            }
+            options.add(o.movable(name));
+        }
+        if (!prayerOn) return;
+        PrayerTimes.Method method = PrayerTimes.Method.of(settings.prayerMethod());
+        options.add(SettingsPanel.Option.action(PRAYER_SECTION, METHOD_ROW, method.full + ": select to change")
+                .icon(R.drawable.ic_sun_angle));
+        boolean hanafi = settings.prayerHanafi();
+        options.add(SettingsPanel.Option.action(PRAYER_SECTION, ASR_ROW,
+                hanafi ? "Hanafi: select for the standard time" : "Standard: select for the Hanafi time").icon(R.drawable.ic_clock));
+    }
+
+    /** Settings › Sports Teams: the leagues, then their teams, over Settings. */
+    private void openTeams() {
+        teamsWindow.open(followedTeams());
+    }
+
+    /**
+     * The teams window has closed: if a team was followed or unfollowed, the widgets' next game is looked up again, and
+     * Sports, if it has been shown, is fetched again for the leagues now wanted (it keeps what it shows meanwhile).
+     */
+    private void teamsClosed(boolean changed) {
+        if (!changed) return;
+        refreshMyTeams();
+        if (pages[SPORTS] != null && pages[SPORTS].hasModel()) loadPage(SPORTS);
+    }
+
+    /** "3 teams followed: select to choose", or how to start. */
+    private String teamsSummary() {
+        int n = 0;
+        for (String t : followedTeams()) if (!t.endsWith(":*")) n++;
+        return n == 0 ? "Choose teams to follow" : n + (n == 1 ? " team" : " teams") + " followed: select to choose";
+    }
+
+    /** The Smart Stack's widgets as Settings shows them now (their order, which are on), saved and shown. */
+    private void saveStackPages() {
+        List<String> pages = new ArrayList<>();
+        for (int i = 0; i < panel.optionCount(); i++) {
+            SettingsPanel.Option o = panel.option(i);
+            if (STACK_SECTION.equals(o.section) && o.movable()) pages.add(o.checked ? o.key : "-" + o.key);
+        }
+        settings.setStackPages(pages);
+        weather.pagesChanged();
+    }
+
+    /** Settings' rows made again (a row came or went), focus kept on the row it was on. */
+    private void refreshSettingsRows() {
+        int at = panel.focusedIndex();
+        panel.setOptions(settingsOptions(), at);
     }
 
     /**
@@ -3000,6 +3158,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
 
     private void closeSettings() {
         if (keyWindow.isOpen()) keyWindow.close();
+        if (teamsWindow.isOpen()) teamsClosed(teamsWindow.close());
         panel.animate().cancel();
         panel.setVisibility(View.GONE);
         focusCapsule();
@@ -3590,6 +3749,37 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             openKeyWindow();
             return;
         }
+        if (option.toggle && STACK_SECTION.equals(option.section)) {
+            int on = 0;
+            for (int i = 0; i < panel.optionCount(); i++) {
+                SettingsPanel.Option o = panel.option(i);
+                if (STACK_SECTION.equals(o.section) && o.checked) on++;
+            }
+            if (on == 0) {
+                // One widget always shows
+                option.checked = true;
+                panel.invalidate();
+                Toast.makeText(this, "One widget stays on", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            saveStackPages();
+            if ("PRAYER".equals(option.key)) refreshSettingsRows();   // its reckoning's rows come or go
+            return;
+        }
+        if (option.action && PRAYER_SECTION.equals(option.section)) {
+            if (METHOD_ROW.equals(option.title)) {
+                settings.setPrayerMethod(PrayerTimes.Method.of(settings.prayerMethod()).next().name());
+            } else {
+                settings.setPrayerHanafi(!settings.prayerHanafi());
+            }
+            weather.setPrayer(PrayerTimes.forHome(settings));
+            refreshSettingsRows();
+            return;
+        }
+        if (option.action && SPORTS_SECTION.equals(option.section)) {
+            openTeams();
+            return;
+        }
         if (option.action && option.section.equals("APPS")) {
             closeSettings();
             if (option.title.equals("Hidden Apps")) showHiddenApps();
@@ -3695,6 +3885,11 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                     break;
                 case KEY:
                     if (keyWindow.isOpen()) keyWindow.focusField();
+                    else if (panel.isOpen()) panel.requestFocus();
+                    else focusCapsule();
+                    break;
+                case TEAMS:
+                    if (teamsWindow.isOpen()) teamsWindow.requestFocus();
                     else if (panel.isOpen()) panel.requestFocus();
                     else focusCapsule();
                     break;
@@ -3809,6 +4004,10 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                     selectArmed = false;
                     main.removeCallbacks(pressIn);
                     openTileMenu();
+                } else if (selectArmed && zone() == Zone.SETTINGS && !panel.isMoving()
+                        && event.getEventTime() - event.getDownTime() >= TILE_HOLD_MS && panel.startMove()) {
+                    // Held on one of the Smart Stack's widgets: it lifts, to be put in order
+                    selectArmed = false;
                 } else if (selectArmed && (zone() == Zone.PAGE || zone() == Zone.HOME_ROW) && focusedContinueItem() != null
                         && event.getEventTime() - event.getDownTime() >= TILE_HOLD_MS) {
                     // Likewise on a Continue Watching card (other cards keep their press on release)
@@ -3910,12 +4109,21 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             case OVERLAY:
                 return;   // arrows stay inside the overlay; Back closes it
             case SETTINGS:
+                if (panel.isMoving()) {
+                    // A lifted widget goes up or down past its neighbours
+                    if (direction == View.FOCUS_UP) panel.moveRow(-1);
+                    else if (direction == View.FOCUS_DOWN) panel.moveRow(1);
+                    return;
+                }
                 // A fresh press past either end goes round to the other; a held key stops there (as in FirePlayer)
                 if (direction == View.FOCUS_UP) panel.moveFocus(-1, freshPress);
                 else if (direction == View.FOCUS_DOWN) panel.moveFocus(1, freshPress);
                 return;
             case KEY:
                 keyWindow.move(direction);
+                return;
+            case TEAMS:
+                teamsWindow.move(direction, freshPress);
                 return;
             case PAGE_DETAIL:
                 if (direction == View.FOCUS_LEFT) titleDetail.left();
@@ -4081,6 +4289,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             case KEY:
                 keyWindow.choose();
                 return;
+            case TEAMS:
+                teamsWindow.choose();
+                return;
             case CAPSULE:
                 if (capsule.item() == ClockCapsule.CONTROL) openControlCenter();
                 else openSettings();
@@ -4155,10 +4366,14 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 closeDetail();
                 return;
             case SETTINGS:
-                closeSettings();
+                if (panel.isMoving()) panel.drop();   // a lifted widget put down where it is
+                else closeSettings();
                 return;
             case KEY:
                 closeKeyWindow();
+                return;
+            case TEAMS:
+                teamsWindow.back();
                 return;
             case CONTROL:
                 closeControlCenter();
@@ -4557,6 +4772,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         dropArranging();
         // Everything changes at once, under the snapshot of Home that covers the trip back (see HomeSnapshot)
         if (keyWindow.isOpen()) keyWindow.close();
+        if (teamsWindow.isOpen()) teamsClosed(teamsWindow.close());
         if (panel.isOpen()) {
             panel.animate().cancel();
             panel.setVisibility(View.GONE);

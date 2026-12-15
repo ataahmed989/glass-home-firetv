@@ -33,12 +33,19 @@ final class Sports {
     static final class League {
         final String key, path, name;
         final boolean weekly;   // football: one request covers the week
+        /** Countries' teams (World Cup, Nations League): followed as "intl:ABBR" across all of them. */
+        final boolean national;
 
         League(String key, String path, String name, boolean weekly) {
+            this(key, path, name, weekly, false);
+        }
+
+        League(String key, String path, String name, boolean weekly, boolean national) {
             this.key = key;
             this.path = path;
             this.name = name;
             this.weekly = weekly;
+            this.national = national;
         }
 
         /** Soccer: its feed without a date is the next matchday, however far off. */
@@ -68,6 +75,33 @@ final class Sports {
             new League("nhl", "hockey/nhl", "NHL", false),
             new League("mlb", "baseball/mlb", "MLB", false),
     };
+
+    /** Followed national teams' key: "intl:USA" follows the USA in every one of {@link #NATIONAL}. */
+    static final String INTL = "intl";
+
+    /**
+     * The countries' competitions: fetched only while a national team is followed (nobody else pays for them), and
+     * shown after the leagues.
+     */
+    static final League[] NATIONAL = {
+            new League("worldcup", "soccer/fifa.world", "World Cup", false, true),
+            new League("nations", "soccer/uefa.nations", "Nations League", false, true),
+            new League("concacaf", "soccer/concacaf.nations.league", "CONCACAF Nations League", false, true),
+            new League("friendlies", "soccer/fifa.friendly", "International Friendlies", false, true),
+    };
+
+    /** Whether any national team is followed. */
+    static boolean followsNational(List<String> favourites) {
+        for (String f : favourites) if (f.regionMatches(true, 0, INTL + ":", 0, INTL.length() + 1)) return true;
+        return false;
+    }
+
+    /** The Sports page's leagues: all of {@link #LEAGUES}, and the countries' competitions when a country is followed. */
+    static List<League> leaguesToShow(List<String> favourites) {
+        List<League> out = new ArrayList<>(java.util.Arrays.asList(LEAGUES));
+        if (followsNational(favourites)) out.addAll(java.util.Arrays.asList(NATIONAL));
+        return out;
+    }
 
     /**
      * Your teams, by league and ESPN's abbreviation; "favorite_teams" in apps.json replaces them.
@@ -413,9 +447,12 @@ final class Sports {
             "espn+", "peacock", "paramount+", "nfl+", "dazn", "fubo", "fubotv", "nba league pass", "mlb.tv", "espn unlmtd"));
 
     /**
-     * Buttons for a game: the installed streaming app that carries it, and TiviMate (the user's live
+     * Buttons for a game: the installed streaming app that carries it, and FirePlayer's Live TV (else TiviMate: the user's live
      * channels) when it is on a TV channel. Never more than the data supports.
      */
+    /** The action key for FirePlayer opened on its Live TV page. */
+    static final String FIREPLAYER_LIVE = "fireplayer:live";
+
     static List<PageModel.Action> watchActions(Game g, Set<String> installed, Map<String, String> labels) {
         List<PageModel.Action> actions = new ArrayList<>();
         Set<String> added = new HashSet<>();
@@ -429,8 +466,15 @@ final class Sports {
                 channel = true;
             }
         }
+        // On a TV channel: FirePlayer's Live TV, or TiviMate when FirePlayer isn't here
         String tivimate = "ar.tvplayer.tv";
-        if (channel && installed.contains(tivimate) && !g.over()) actions.add(PageModel.Action.open("Open " + labels.get(tivimate), tivimate));
+        if (channel && !g.over()) {
+            if (installed.contains(FirePlayer.V1) || installed.contains(FirePlayer.NEXT)) {
+                actions.add(PageModel.Action.open("Open FirePlayer", FIREPLAYER_LIVE));
+            } else if (installed.contains(tivimate)) {
+                actions.add(PageModel.Action.open("Open " + labels.get(tivimate), tivimate));
+            }
+        }
         return actions;
     }
 
@@ -442,7 +486,7 @@ final class Sports {
             int colon = f.indexOf(':');
             if (colon <= 0) continue;
             String league = f.substring(0, colon), abbr = f.substring(colon + 1);
-            if (!league.equalsIgnoreCase(g.league.key)) continue;
+            if (!league.equalsIgnoreCase(g.league.national ? INTL : g.league.key)) continue;
             // "atp:*": the whole league, while a match is on (else every scheduled match would be "yours")
             if (abbr.equals("*")) {
                 if (g.live()) return true;
@@ -477,6 +521,7 @@ final class Sports {
     /** The leagues your teams play in, so Home fetches only those. */
     static List<League> leaguesFor(List<String> favourites) {
         List<League> out = new ArrayList<>();
+        if (followsNational(favourites)) out.addAll(java.util.Arrays.asList(NATIONAL));
         for (League l : LEAGUES) {
             for (String f : favourites) {
                 if (f.toLowerCase(Locale.US).startsWith(l.key + ":")) {
