@@ -16,13 +16,19 @@ import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.RectF;
 import android.graphics.Shader;
+import android.os.Handler;
+import android.os.Looper;
 import android.text.TextPaint;
 import android.text.TextUtils;
+import android.view.Choreographer;
 import android.view.View;
 import android.view.ViewGroup;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /**
  * One tvOS-style browse page (Movies, TV Shows, Sports): a full-screen hero carousel with the first
@@ -31,10 +37,15 @@ import java.util.Map;
  * moving along a shelf slides it. The whole page is one focus target that keeps its own position
  * (a hero button, or a shelf and card), moved by HomeActivity's remote handling.
  *
- * The page draws itself in parts, each a child view ({@link Layer}): the background, the hero's
- * text, and one per shelf. The GPU redraws only the parts that changed, so sliding a shelf redraws
- * that shelf's band of the screen rather than all of it, and scrolling moves the shelves without
- * drawing them again. Cards are drawn by hand rather than as a view each.
+ * The page draws itself in parts, each a child view: the background and the hero's text ({@link Layer}), and one
+ * {@link Shelf} per shelf, whose cards are each a view of their own ({@link Cell}) on a strip that slides. The GPU
+ * redraws only the parts that changed: scrolling moves the shelves without drawing them again, and sliding a shelf
+ * moves its strip, so only the card growing and the one settling back are drawn again (FirePlayer's rows move the
+ * same way). Cards are drawn by hand rather than laid out.
+ *
+ * Every motion is a glide ({@link Glide}): a critically damped spring stepped once per frame, that keeps its speed
+ * when a new press sends it further. Presses in quick succession, or a held D-pad, carry a shelf along card by card
+ * without ever jumping it to where the last press was going, or back.
  */
 final class ShelfPage extends ViewGroup {
     interface Listener {
@@ -74,10 +85,18 @@ final class ShelfPage extends ViewGroup {
     private static final long HERO_EVERY_MS = 8000, HERO_FADE_MS = 650;
     /** Room around a shelf's own band for its focused card to grow into and cast its shadow. */
     private static final int ROW_MARGIN = 40;
+    /** Room round a card in its own view, for its growth, ring and shadow. */
+    private static final int CELL_PAD = 64;
     /** How far Home's background is darkened under the shelves. */
     private static final float SHELF_DIM = 0.6f;
     /** The parts of the page that are not shelves (shelves are numbered from 0). */
     private static final int BACKDROP = -2, HERO = -1;
+    /**
+     * The glides, FirePlayer's (RowMotion, VodPage): a shelf's place and the page's scroll settle in about 0.3 s
+     * (omega 14), the chosen card's growth a touch quicker (16).
+     */
+    static final float ROW_OMEGA = 14f, GROW_OMEGA = 16f, SCROLL_OMEGA = 14f;
+    private static final float FRAME = 1f / 60f;
     /** On Sports, Home's background shows through the dark side of a game's colours. */
     static boolean seeThroughGames = true;
 
@@ -88,9 +107,12 @@ final class ShelfPage extends ViewGroup {
     private PageModel model;
     /** Continue Watching, kept above the other shelves across refreshes (see {@link #setTopShelf}); or null. */
     private PageModel.Shelf top;
-    // A card taken off the top shelf: it fades where it was while the cards after it close the gap
+    // A card taken off the top shelf: it fades where it was while the cards on one side of it close the gap (those
+    // after it, or, when focus is after it, those before it, so the chosen card stays still)
     private PageModel.Card gone;
+    private Labels goneLabels;
     private int goneAt;
+    private boolean goneLeft;
     private float goneFocus, gapT = 1f;
     private ValueAnimator gapAnim;
     // A card's menu is open (see HomeActivity): the rest of the page dims back, the card's caption makes way
@@ -103,15 +125,23 @@ final class ShelfPage extends ViewGroup {
     // Focus: row -1 is the hero (button = its focused button); otherwise a shelf and its column
     private int row = -1, button;
     private int[] cols = new int[0];
-    private float[] rowX = new float[0];
+    /** Each shelf's place (how far its strip has slid, px) and how far its chosen card has grown (0 to 1). */
+    private Glide[] pos = new Glide[0], grow = new Glide[0];
     private float[] rowTop = new float[0];   // screen px, before scrolling
+    private final Glide scroll = new Glide(SCROLL_OMEGA, 0.5f);
     private float scrollY;
-    private ValueAnimator scrollAnim, rowAnim, focusAnim, heroAnim;
-    private int focusRow = Integer.MIN_VALUE, focusCol, prevRow = Integer.MIN_VALUE, prevCol;
-    private float focusT, prevT;
+    private ValueAnimator heroAnim;
+    /** The shelf focus is on while the page has focus (its chosen card grows), and its card; or MIN_VALUE. */
+    private int focusRow = Integer.MIN_VALUE, focusCol;
     private int hero, heroFrom = -1;
     private float heroFade = 1f;
     private boolean intoShelves;
+    /** The hero's buttons: which has focus, and how far each is towards its focused look. */
+    private final HeroLook.PillFocus heroPills;
+
+    private final Choreographer.FrameCallback frame = this::onFrame;
+    private boolean framing;
+    private long lastFrameNanos;
 
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint art = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -138,16 +168,14 @@ final class ShelfPage extends ViewGroup {
             return size() > MAX_SHADERS;
         }
     };
-    private final Runnable invalidator = this::invalidateAll;
+    /** The hero's logos come in: only the hero's text is drawn again. */
+    private final Runnable heroArt;
     /** The hero's artwork come in: the page draws it, and the bars' glass is frosted from it (it was graphite). */
-    private final Runnable heroArtIn = () -> {
-        invalidateAll();
-        if (listener != null && model != null) listener.onBackdropChanged(this);
-    };
+    private final Runnable heroArtIn;
 
     // The parts, and what each was last drawn with, so that only parts that change are redrawn
     private final Layer backdropLayer, heroLayer;
-    private Layer[] rows = new Layer[0];
+    private Shelf[] rows = new Shelf[0];
     private boolean[] rowDrawn = new boolean[0];   // false: too far off screen to have been drawn
     private float drawnShown = -1f, drawnTextAlpha = -1f;
 
@@ -158,7 +186,8 @@ final class ShelfPage extends ViewGroup {
     private final Paint homePaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final Paint colourPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final ColorFilter[] dimFilters = new ColorFilter[256];
-    private final Map<String, Bitmap> teamColours = new LinkedHashMap<>();
+    /** Games' colours by game, made over Home's background (clear on their dark side) and on their own. */
+    private final Map<String, Bitmap> clearColours = new LinkedHashMap<>(), darkColours = new LinkedHashMap<>();
     private final Runnable advance = new Runnable() {
         @Override
         public void run() {
@@ -192,6 +221,12 @@ final class ShelfPage extends ViewGroup {
         heroLayer = new Layer(HERO);
         addView(backdropLayer);
         addView(heroLayer);
+        heroArt = heroLayer::invalidate;
+        heroArtIn = () -> {
+            backdropLayer.invalidate();
+            if (listener != null && model != null) listener.onBackdropChanged(this);
+        };
+        heroPills = new HeroLook.PillFocus(heroLayer::invalidate);
         FeaturePainter.style(shelfTitle, context, 600, 28, 0xF2FFFFFF);
         FeaturePainter.style(cardTitle, context, 500, 22, 0xF2FFFFFF);
         FeaturePainter.style(cardSub, context, 400, 19, 0x99FFFFFF);
@@ -222,7 +257,8 @@ final class ShelfPage extends ViewGroup {
     /** Another app is in front: gives back the pictures that are made again when next drawn. */
     void trimMemory() {
         painter.release();
-        teamColours.clear();
+        clearColours.clear();
+        darkColours.clear();
         shaders.clear();
     }
 
@@ -233,14 +269,16 @@ final class ShelfPage extends ViewGroup {
         homeShader = null;
         shelvesFrost = null;
         heroFrost = null;   // a game's frost shows this background through its colours
-        teamColours.clear();   // a game's colours are clear where this shows through
+        frostTicket++;      // and one on its way was made with the old one
+        frostPending = false;
+        clearColours.clear();   // a game's colours are clear where this shows through
         backdropLayer.invalidate();
         if (listener != null && model != null) listener.onHeroShown(this);
     }
 
     // ---- Parts ------------------------------------------------------------------------------
 
-    /** One part of the page, drawn by the page: the backdrop, the hero's text, or shelf {@code part} (0 and up). */
+    /** The backdrop or the hero's text, drawn by the page; each covers the page. */
     private final class Layer extends View {
         final int part;
 
@@ -252,9 +290,250 @@ final class ShelfPage extends ViewGroup {
         @Override
         protected void onDraw(Canvas c) {
             if (part == BACKDROP) drawBackdrop(c);
-            else if (part == HERO) drawHero(c);
-            else drawRow(c, part);
+            else drawHero(c);
         }
+    }
+
+    /**
+     * Shelf {@code part} in its own band, ROW_MARGIN above the shelf to ROW_MARGIN below it: its title, and its cards
+     * on a {@link Strip} that slides. A shelf far off screen is left blank until it comes near (see applyScroll), so
+     * it does not ask for its artwork early.
+     */
+    private final class Shelf extends ViewGroup {
+        int part;
+        PageModel.Shelf shelf;
+        final Strip strip;
+
+        Shelf(int part) {
+            super(ShelfPage.this.getContext());
+            this.part = part;
+            strip = new Strip(this);
+            addView(strip);
+        }
+
+        /** Shows {@code s}: the strip's cards are kept and only told what they show now. */
+        void bind(int r, PageModel.Shelf s) {
+            part = r;
+            if (shelf != s) {
+                boolean restyled = shelf == null || shelf.style != s.style;
+                shelf = s;
+                invalidate();
+                if (restyled) requestLayout();
+            }
+            strip.bind(s);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
+            setMeasuredDimension(w, h);
+            strip.measure(MeasureSpec.makeMeasureSpec(strip.contentWidth(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            strip.layout(0, 0, strip.getMeasuredWidth(), strip.getMeasuredHeight());
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas c) {
+            if (model == null || part >= model.shelves.size() || shelf == null) return;
+            rowDrawn[part] = near(part);
+            if (!rowDrawn[part]) return;
+            c.drawText(shelf.title, Ui.px(LEFT), Ui.px(ROW_MARGIN) + Ui.px(36), shelfTitle);
+            super.dispatchDraw(c);
+        }
+    }
+
+    /**
+     * A shelf's cards at fixed places, card i at i x the shelf's pitch, wider than the screen: the shelf's glide moves
+     * it with translationX alone, and nothing is laid out as it slides. Only the cards near what the screen shows are
+     * drawn (and so ask for their artwork), worked out again as a card comes in or goes. The card growing most is
+     * drawn last, above its neighbours; a card taken away is drawn here, under the others, as it fades.
+     */
+    private final class Strip extends ViewGroup {
+        final Shelf owner;
+        /** The cards drawn when it was last drawn (first to last), and the one drawn last. */
+        int first = 0, last = -1, top = -1;
+        /** The artwork of the card taken away come in. */
+        final Runnable arrived = this::invalidate;
+
+        Strip(Shelf owner) {
+            super(ShelfPage.this.getContext());
+            this.owner = owner;
+            setChildrenDrawingOrderEnabled(true);
+            setWillNotDraw(false);
+        }
+
+        void bind(PageModel.Shelf s) {
+            int n = s.cards.size();
+            boolean changed = getChildCount() != n;
+            while (getChildCount() > n) removeViewAt(getChildCount() - 1);
+            while (getChildCount() < n) addView(new Cell(owner));
+            for (int i = 0; i < n; i++) ((Cell) getChildAt(i)).bind(i, s.cards.get(i));
+            if (changed) requestLayout();
+            invalidate();
+        }
+
+        int contentWidth() {
+            PageModel.Shelf s = owner.shelf;
+            int n = s == null ? 0 : s.cards.size();
+            return Math.round(Ui.px(LEFT) + n * (s == null ? 0 : pitch(s))) + cellWidth(s);
+        }
+
+        @Override
+        protected void onMeasure(int widthSpec, int heightSpec) {
+            int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
+            setMeasuredDimension(w, h);
+            int cw = cellWidth(owner.shelf);
+            for (int i = 0; i < getChildCount(); i++) {
+                getChildAt(i).measure(MeasureSpec.makeMeasureSpec(cw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            }
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            if (owner.shelf == null) return;
+            float pitch = pitch(owner.shelf);
+            for (int i = 0; i < getChildCount(); i++) {
+                View c = getChildAt(i);
+                int x = Math.round(Ui.px(LEFT) + i * pitch) - Ui.px(CELL_PAD);
+                c.layout(x, 0, x + c.getMeasuredWidth(), c.getMeasuredHeight());
+            }
+        }
+
+        @Override
+        protected int getChildDrawingOrder(int count, int i) {
+            int t = top;
+            if (t < 0 || t >= count || i < t) return i;
+            return i == count - 1 ? t : i + 1;
+        }
+
+        @Override
+        protected void dispatchDraw(Canvas c) {
+            PageModel.Shelf s = owner.shelf;
+            if (s == null) return;
+            int r = owner.part;
+            first = firstShown(r);
+            last = lastShown(r);
+            if (r == 0 && s == ShelfPage.this.top && gone != null) {
+                // Where it was: the cards after it are numbered one less when those before it close the gap
+                float x = Ui.px(LEFT) + goneAt * pitch(s) - (goneLeft ? pitch(s) + growth(s) * goneFocus : 0f);
+                drawGone(c, s, x, Ui.px(ROW_MARGIN + TITLE_H), arrived);
+            }
+            super.dispatchDraw(c);
+            // Ask for the next card's artwork before it slides in
+            if (last + 1 < s.cards.size()) prefetch(s, s.cards.get(last + 1));
+        }
+
+        @Override
+        protected boolean drawChild(Canvas canvas, View child, long drawingTime) {
+            int i = ((Cell) child).index;
+            if (i < first || i > last) return false;
+            return super.drawChild(canvas, child, drawingTime);
+        }
+    }
+
+    /** One card, drawn by the page in a view of its own with room round it; it moves along its strip by translationX. */
+    private final class Cell extends View {
+        final Shelf owner;
+        int index;
+        PageModel.Card card;
+        Labels labels;
+        /** How far it is grown and ringed (FirePlayer's share), 0 to 1; how much of its captions shows. */
+        float share, captions = 1f;
+        /** Its artwork come in: this card alone is drawn again. */
+        final Runnable arrived = this::invalidate;
+
+        Cell(Shelf owner) {
+            super(ShelfPage.this.getContext());
+            this.owner = owner;
+        }
+
+        void bind(int i, PageModel.Card c) {
+            index = i;
+            if (card != c) {
+                card = c;
+                labels = null;
+                invalidate();
+            }
+        }
+
+        void setShare(float s) {
+            if (s == share) return;
+            share = s;
+            invalidate();
+        }
+
+        void setCaptions(float c) {
+            if (c == captions) return;
+            captions = c;
+            invalidate();
+        }
+
+        /** Faded as a whole (the menu dims it) without an offscreen layer: its parts hardly overlap. */
+        @Override
+        public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        @Override
+        protected void onDraw(Canvas c) {
+            PageModel.Shelf s = owner.shelf;
+            if (s == null || card == null) return;
+            if (labels == null) labels = new Labels(s, card);
+            drawCard(c, s, card, labels, Ui.px(CELL_PAD), Ui.px(ROW_MARGIN + TITLE_H), share, captions, arrived);
+        }
+    }
+
+    /** What a card says, fitted to its width once (not on every frame of a slide): its captions and its rank. */
+    private final class Labels {
+        final String title, subtitle, rankText;
+        final float rankSize;
+        /** Its artwork, at the size it is drawn. */
+        final ImageCache.Ref art;
+        /** Its name on a card with no artwork; worked out when first needed. */
+        String plain;
+
+        Labels(PageModel.Shelf s, PageModel.Card card) {
+            boolean poster = s.style == PageModel.Style.RANKED;
+            float w = Ui.px(poster ? POSTER_W : CARD_W);
+            art = new ImageCache.Ref(card.imageUrl, cardImageWidth(s), false);
+            title = TextUtils.ellipsize(card.title, cardTitle, w, TextUtils.TruncateAt.END).toString();
+            subtitle = card.subtitle.isEmpty() ? "" : TextUtils.ellipsize(card.subtitle, cardSub, w, TextUtils.TruncateAt.END).toString();
+            if (poster) {
+                // The rank stands just left of the poster, tucked a little behind it; "10" is narrowed to fit
+                rankText = String.valueOf(card.rank);
+                float room = Ui.px(RANK_W + 6) + Ui.px(10);
+                rank.setTextSize(Ui.px(230));
+                float tw = rank.measureText(rankText);
+                rankSize = tw > room ? Ui.px(230) * room / tw : Ui.px(230);
+            } else {
+                rankText = "";
+                rankSize = 0f;
+            }
+        }
+    }
+
+    private int cellWidth(PageModel.Shelf s) {
+        float item = s != null && s.style == PageModel.Style.RANKED ? Ui.px(RANK_W) + Ui.px(POSTER_W) * CARD_SCALE : Ui.px(CARD_W) * CARD_SCALE;
+        return Math.round(item + 2 * Ui.px(CELL_PAD) * CARD_SCALE);
+    }
+
+    /** The first and last card of shelf {@code r} that can show on screen where its glide is now. */
+    private int firstShown(int r) {
+        PageModel.Shelf s = model.shelves.get(r);
+        float x = pos[r].value;
+        // One more on the left: a gap closing moves cards along from there
+        int f = (int) Math.floor((x - Ui.px(LEFT) + Ui.px(CELL_PAD) - cellWidth(s)) / pitch(s)) - 1;
+        return Math.max(0, f);
+    }
+
+    private int lastShown(int r) {
+        PageModel.Shelf s = model.shelves.get(r);
+        float x = pos[r].value, w = getWidth() > 0 ? getWidth() : Ui.px(Ui.DESIGN_WIDTH);
+        int l = (int) Math.floor((w + x - Ui.px(LEFT) + Ui.px(CELL_PAD)) / pitch(s));
+        return Math.min(s.cards.size() - 1, l);
     }
 
     @Override
@@ -262,9 +541,9 @@ final class ShelfPage extends ViewGroup {
         int w = MeasureSpec.getSize(widthSpec), h = MeasureSpec.getSize(heightSpec);
         setMeasuredDimension(w, h);
         for (int i = 0; i < getChildCount(); i++) {
-            Layer l = (Layer) getChildAt(i);
-            int lh = l.part < 0 ? h : Math.round(rowHeight(model.shelves.get(l.part))) + 2 * Ui.px(ROW_MARGIN);
-            l.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(lh, MeasureSpec.EXACTLY));
+            View v = getChildAt(i);
+            int lh = v instanceof Shelf ? Math.round(rowHeight(model.shelves.get(((Shelf) v).part))) + 2 * Ui.px(ROW_MARGIN) : h;
+            v.measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(lh, MeasureSpec.EXACTLY));
         }
     }
 
@@ -272,9 +551,9 @@ final class ShelfPage extends ViewGroup {
     @Override
     protected void onLayout(boolean changed, int left, int top, int right, int bottom) {
         for (int i = 0; i < getChildCount(); i++) {
-            Layer l = (Layer) getChildAt(i);
-            int y = l.part < 0 ? 0 : Math.round(rowTop[l.part]) - Ui.px(ROW_MARGIN);
-            l.layout(0, y, l.getMeasuredWidth(), y + l.getMeasuredHeight());
+            View v = getChildAt(i);
+            int y = v instanceof Shelf ? Math.round(rowTop[((Shelf) v).part]) - Ui.px(ROW_MARGIN) : 0;
+            v.layout(0, y, v.getMeasuredWidth(), y + v.getMeasuredHeight());
         }
     }
 
@@ -286,15 +565,18 @@ final class ShelfPage extends ViewGroup {
         return i == count - 1 ? focused : i + 1;
     }
 
+    /** Everything drawn again: new content, or the page's focus come or gone. */
     private void invalidateAll() {
         backdropLayer.invalidate();
         heroLayer.invalidate();
-        for (Layer l : rows) l.invalidate();
+        for (Shelf s : rows) invalidateShelf(s);
         invalidate();
     }
 
-    private void invalidateRow(int r) {
-        if (r >= 0 && r < rows.length) rows[r].invalidate();
+    private static void invalidateShelf(Shelf s) {
+        s.invalidate();
+        s.strip.invalidate();
+        for (int i = 0; i < s.strip.getChildCount(); i++) s.strip.getChildAt(i).invalidate();
     }
 
     /**
@@ -328,37 +610,155 @@ final class ShelfPage extends ViewGroup {
         return 1f - Math.min(1f, scrollY / Ui.px(420));
     }
 
+    // ---- Motion -----------------------------------------------------------------------------
+
+    /**
+     * Shelf {@code r} where its glides are now, with translations only: its strip slid to its place, and each card
+     * grown by its share of the chosen card's growth and moved along by the growth of those before it (FirePlayer's
+     * RowMotion). Between two cards the growth passes from one to the next as the shelf slides. Only a card whose
+     * growth changed is drawn again, and the strip only when a card comes into view or goes, or another draws on top.
+     */
+    private void applyRow(int r) {
+        if (model == null || r < 0 || r >= rows.length || r >= pos.length) return;
+        PageModel.Shelf s = model.shelves.get(r);
+        Strip strip = rows[r].strip;
+        float p = pitch(s), x = pos[r].value, g = grow[r].value, f = x / p, growth = growth(s);
+        strip.setTranslationX(-x);
+        boolean closing = r == 0 && s == top && gone != null;
+        float gap = closing ? gapWidth(s) : 0f;
+        boolean menuRow = r == focusRow && menuT > 0f;
+        int most = -1;
+        float best = 0f;
+        for (int i = 0; i < strip.getChildCount(); i++) {
+            Cell cell = (Cell) strip.getChildAt(i);
+            float share = Math.max(0f, 1f - Math.abs(i - f)) * g;
+            float shift = growth * g * Math.max(0f, Math.min(1f, i - f));
+            if (closing) shift += goneLeft ? (i < goneAt ? -gap : 0f) : (i >= goneAt ? gap : 0f);
+            cell.setTranslationX(shift);
+            cell.setShare(share);
+            boolean chosen = r == focusRow && i == cols[r];
+            cell.setCaptions(chosen ? 1f - menuT : 1f);
+            // While a card's menu is open, the shelf's other cards dim back
+            cell.setAlpha(menuRow && !chosen ? 1f - MENU_DIM * menuT : 1f);
+            if (share > best) {
+                best = share;
+                most = i;
+            }
+        }
+        if (most != strip.top || firstShown(r) != strip.first || lastShown(r) != strip.last || closing) strip.invalidate();
+        strip.top = most;
+    }
+
+    private void applyRows() {
+        for (int r = 0; r < rows.length; r++) applyRow(r);
+    }
+
+    /** How wide the gap left by a card taken away still is: its place (and its growth, if it was chosen), closing. */
+    private float gapWidth(PageModel.Shelf s) {
+        return (pitch(s) + growth(s) * goneFocus) * (1f - gapT);
+    }
+
+    /** Starts the frame callback that steps the glides, if it isn't running. */
+    private void kick() {
+        if (framing) return;
+        framing = true;
+        lastFrameNanos = 0;
+        Choreographer.getInstance().postFrameCallback(frame);
+    }
+
+    private void onFrame(long nanos) {
+        if (!framing) return;
+        if (!isAttachedToWindow()) {
+            // Gone from the screen mid-way: where it was going
+            framing = false;
+            settleGlides();
+            return;
+        }
+        // A late frame moves it on by at most two frames' worth, so it never leaps
+        float dt = lastFrameNanos == 0 ? FRAME : Math.max(0.001f, Math.min(2 * FRAME, (nanos - lastFrameNanos) / 1e9f));
+        lastFrameNanos = nanos;
+        boolean moving = false;
+        if (scroll.moving()) {
+            moving = scroll.step(dt);
+            scrollY = scroll.value;
+            applyScroll();
+        }
+        for (int r = 0; r < pos.length; r++) {
+            if (!pos[r].moving() && !grow[r].moving()) continue;
+            boolean m = pos[r].step(dt);
+            m |= grow[r].step(dt);
+            moving |= m;
+            applyRow(r);
+        }
+        if (moving) Choreographer.getInstance().postFrameCallback(frame);
+        else framing = false;
+    }
+
+    /** Every glide straight to where it is going. */
+    private void settleGlides() {
+        scroll.snap(scroll.target);
+        scrollY = scroll.value;
+        for (int r = 0; r < pos.length; r++) {
+            pos[r].snap(pos[r].target);
+            grow[r].snap(grow[r].target);
+        }
+        if (model != null) {
+            applyScroll();
+            applyRows();
+        }
+    }
+
+    private static Glide rowGlide() {
+        return new Glide(ROW_OMEGA, 0.25f);
+    }
+
+    private static Glide growGlide() {
+        return new Glide(GROW_OMEGA, 0.001f);
+    }
+
+    /** Where shelf {@code r} has slid to, px (tests). */
+    float rowOffset(int r) {
+        return r >= 0 && r < pos.length ? pos[r].value : 0f;
+    }
+
+    /** Whether anything on the page is still gliding (tests). */
+    boolean gliding() {
+        return framing;
+    }
+
+    /** How far card {@code i} of shelf {@code r} is grown, 0 to 1: its share of the shelf's growth where the shelf is now. */
+    private float share(int r, int i) {
+        if (r < 0 || r >= pos.length) return 0f;
+        float f = pos[r].value / pitch(model.shelves.get(r));
+        return Math.max(0f, 1f - Math.abs(i - f)) * grow[r].value;
+    }
+
     // ---- Content ----------------------------------------------------------------------------
 
-    /** New content; on a refresh the focused shelf and card stay where they were. */
+    /** New content; on a refresh the focused shelf and card stay where they were, and what was gliding glides on. */
     void setModel(PageModel m) {
         boolean first = model == null;
         if (top != null && (m.shelves.isEmpty() || m.shelves.get(0) != top)) m.shelves.add(0, top);
         model = m;
+        heroArts.clear();
         endGap();
         message = "";
         loadedAt = Clock.now();
-        // What the score cards show, worked out once per game here rather than on every frame
-        scoreCards.clear();
-        for (PageModel.Shelf s : m.shelves) {
-            if (s.style != PageModel.Style.SCORE) continue;
-            for (PageModel.Card card : s.cards) {
-                if (card.game != null && !scoreCards.containsKey(card.game)) {
-                    scoreCards.put(card.game, new ScoreCard(card.game, Ui.px(CARD_W), Ui.px(CARD_H)));
-                }
-            }
-        }
+        prepareScoreCards();
         int n = m.shelves.size();
         int[] oldCols = cols;
-        float[] oldX = rowX;
+        Glide[] oldPos = pos, oldGrow = grow;
         cols = new int[n];
-        rowX = new float[n];
+        pos = new Glide[n];
+        grow = new Glide[n];
         for (int i = 0; i < n; i++) {
-            if (i < oldCols.length) {
-                cols[i] = Math.min(oldCols[i], Math.max(0, m.shelves.get(i).cards.size() - 1));
-                // The chosen card stays at the left (see setCol)
-                rowX[i] = cols[i] * pitch(m.shelves.get(i));
-            }
+            pos[i] = i < oldPos.length ? oldPos[i] : rowGlide();
+            grow[i] = i < oldGrow.length ? oldGrow[i] : growGlide();
+            if (i < oldCols.length) cols[i] = Math.min(oldCols[i], Math.max(0, m.shelves.get(i).cards.size() - 1));
+            // The chosen card stays at the left (see setCol)
+            float target = cols[i] * pitch(m.shelves.get(i));
+            if (first || i >= oldPos.length) pos[i].snap(target);
+            else pos[i].target = target;
         }
         layoutRows();
         rebuildParts();
@@ -368,33 +768,59 @@ final class ShelfPage extends ViewGroup {
         if (row >= n || (row >= 0 && !focusable(row))) row = -1;
         if (row == -1 && m.hero.isEmpty()) row = next(-1, 1);
         if (row == -1) button = Math.min(button, Math.max(0, heroActions() - 1));
-        scrollY = targetScroll();
-        if (first) focusT = 1f;
-        markFocus(false);
+        scroll.snap(targetScroll());
+        scrollY = scroll.value;
+        markFocus(!first);
+        updatePills(false);
         schedule();
         applyScroll();
+        applyRows();
         invalidateAll();
+        kick();
         if (listener != null) listener.onHeroShown(this);
         prefetchNextHero();
     }
 
-    /** A part per shelf, after the backdrop and the hero's text. */
+    /** What the score cards show, worked out once per game when it comes rather than on every frame. */
+    private void prepareScoreCards() {
+        Map<Sports.Game, ScoreCard> kept = new java.util.HashMap<>(scoreCards);
+        scoreCards.clear();
+        for (PageModel.Shelf s : model.shelves) {
+            if (s.style != PageModel.Style.SCORE) continue;
+            for (PageModel.Card card : s.cards) {
+                if (card.game == null) continue;
+                ScoreCard known = kept.get(card.game);
+                if (known != null) scoreCards.put(card.game, known);
+                else scoreCard(card.game);
+            }
+        }
+    }
+
+    /** A shelf view per shelf, after the backdrop and the hero's text: those there already are kept, and told what they show. */
     private void rebuildParts() {
         int n = model.shelves.size();
-        if (getChildCount() > 2) removeViews(2, getChildCount() - 2);
-        rows = new Layer[n];
-        rowDrawn = new boolean[n];
+        Shelf[] old = rows;
+        Shelf[] next = new Shelf[n];
         for (int r = 0; r < n; r++) {
-            rows[r] = new Layer(r);
-            addView(rows[r]);
+            Shelf s = r < old.length ? old[r] : null;
+            if (s == null) {
+                s = new Shelf(r);
+                addView(s);
+            }
+            s.bind(r, model.shelves.get(r));
+            next[r] = s;
         }
+        for (int r = n; r < old.length; r++) removeView(old[r]);
+        rows = next;
+        rowDrawn = new boolean[n];
+        requestLayout();
         applyMenu();
     }
 
     /**
      * Continue Watching, above the other shelves (null or empty: none), kept there when the page's
      * content is refreshed. Focus stays on the shelf and card it was on: a card taken away has the
-     * cards after it close the gap, focus passing to the one that takes its place; the shelf taken
+     * cards on one side of it close the gap, focus passing to the one that takes its place; the shelf taken
      * away whole has the shelves below move up, focus passing to the next.
      */
     void setTopShelf(PageModel.Shelf s) {
@@ -415,27 +841,30 @@ final class ShelfPage extends ViewGroup {
         else model.shelves.add(0, s);
         int n = model.shelves.size();
         int[] oldCols = cols;
-        float[] oldX = rowX;
+        Glide[] oldPos = pos, oldGrow = grow;
         cols = new int[n];
-        rowX = new float[n];
+        pos = new Glide[n];
+        grow = new Glide[n];
         for (int i = 0; i < n; i++) {
             int from = i - shift;
             if (from >= 0 && from < oldCols.length) {
                 cols[i] = oldCols[from];
-                rowX[i] = oldX[from];
+                pos[i] = oldPos[from];
+                grow[i] = oldGrow[from];
+            } else {
+                pos[i] = rowGlide();
+                grow[i] = growGlide();
             }
         }
         layoutRows();
         rebuildParts();
-        // The shelves' indices moved: what focus last grew is worked out afresh
-        prevRow = Integer.MIN_VALUE;
-        prevT = 0f;
         if (embedded) {
             // Home's row: its one shelf come or gone, at its first card
             row = model.shelves.isEmpty() ? -1 : 0;
             focusRow = Integer.MIN_VALUE;
             markFocus(false);
             applyScroll();
+            applyRows();
             invalidateAll();
             return;
         }
@@ -443,10 +872,10 @@ final class ShelfPage extends ViewGroup {
             focusRow = Integer.MIN_VALUE;
             markFocus(false);
             applyScroll();
+            applyRows();
             invalidateAll();
             return;
         }
-        boolean sameShelf = !had || row > 0;
         if (!had) row++;
         else if (row > 0) row--;
         if (!focusable(row)) {
@@ -456,17 +885,15 @@ final class ShelfPage extends ViewGroup {
             invalidateAll();
             return;
         }
-        // The page stays still on screen, then the shelf below glides up into the place of one taken away
-        scrollY += shift * h;
-        if (sameShelf) {
-            focusRow = isFocused() ? row : Integer.MIN_VALUE;
-            focusCol = cols[row];
-        } else {
-            focusRow = Integer.MIN_VALUE;
-            markFocus(true);
-        }
+        // The page stays still on screen, then the shelf below glides up into the place of one taken away; a shelf
+        // that had focus keeps its growth, one that takes focus over grows in
+        scroll.value += shift * h;
+        scroll.target += shift * h;
+        scrollY = scroll.value;
+        markFocus(true);
         animateScroll();
         applyScroll();
+        applyRows();
         invalidateAll();
     }
 
@@ -476,7 +903,8 @@ final class ShelfPage extends ViewGroup {
         if (sameCards(old, s)) {
             // Only what they show changed (artwork come, FirePlayer's answer after a Remove): a gap
             // still closing, or the shelf sliding, carries on
-            invalidateRow(0);
+            rows[0].bind(0, s);
+            applyRow(0);
             return;
         }
         endGap();
@@ -485,8 +913,11 @@ final class ShelfPage extends ViewGroup {
         String focusedId = col < old.cards.size() ? old.cards.get(col).id : null;
         if (k >= 0 && !Ui.reducedMotion) {
             gone = old.cards.get(k);
+            goneLabels = new Labels(old, gone);
             goneAt = k;
-            goneFocus = focusAmount(0, k);
+            goneFocus = share(0, k);
+            // Focus after it: the cards before it close the gap, so the chosen one stays where it is
+            goneLeft = col > k;
             gapT = 0f;
             gapAnim = ValueAnimator.ofFloat(0f, 1f);
             gapAnim.setDuration(Ui.SCROLL_MS);
@@ -494,35 +925,39 @@ final class ShelfPage extends ViewGroup {
             gapAnim.addUpdateListener(a -> {
                 gapT = (float) a.getAnimatedValue();
                 if (gapT >= 1f) gone = null;
-                invalidateRow(0);
+                applyRow(0);
+                if (rows.length > 0) rows[0].strip.invalidate();
             });
             gapAnim.start();
         }
-        if (k >= 0 && col > k) col--;
-        else if (k < 0) {
+        if (k >= 0 && col > k) {
+            col--;
+            // The cards after it are numbered one less: the shelf's place moves with them, so nothing jumps
+            float p = pitch(s);
+            pos[0].value -= p;
+            pos[0].target -= p;
+        } else if (k < 0) {
             // Otherwise focus stays with its card, wherever that is now
             for (int i = 0; focusedId != null && i < s.cards.size(); i++) if (focusedId.equals(s.cards.get(i).id)) col = i;
         }
         cols[0] = Math.max(0, Math.min(col, s.cards.size() - 1));
+        rows[0].bind(0, s);
         if (row == 0) {
-            if (!java.util.Objects.equals(focusedId, s.cards.get(cols[0]).id)) {
+            if (!Objects.equals(focusedId, s.cards.get(cols[0]).id)) {
                 // The card in its place takes focus, growing in as the gap closes
-                focusRow = Integer.MIN_VALUE;
-                markFocus(true);
-            } else {
-                focusCol = cols[0];
+                grow[0].snap(0f);
             }
             setCol(cols[0]);
         } else {
-            animateRow(0, cols[0] * pitch(model.shelves.get(0)));
+            animateRow(0, cols[0] * pitch(s));
         }
-        invalidateRow(0);
+        applyRow(0);
     }
 
     private static boolean sameCards(PageModel.Shelf a, PageModel.Shelf b) {
         if (a.cards.size() != b.cards.size()) return false;
         for (int i = 0; i < a.cards.size(); i++) {
-            if (!java.util.Objects.equals(a.cards.get(i).id, b.cards.get(i).id)) return false;
+            if (!Objects.equals(a.cards.get(i).id, b.cards.get(i).id)) return false;
         }
         return true;
     }
@@ -531,17 +966,22 @@ final class ShelfPage extends ViewGroup {
     private static int removedIndex(PageModel.Shelf old, PageModel.Shelf s) {
         if (old.cards.size() != s.cards.size() + 1) return -1;
         int k = 0;
-        while (k < s.cards.size() && java.util.Objects.equals(old.cards.get(k).id, s.cards.get(k).id)) k++;
+        while (k < s.cards.size() && Objects.equals(old.cards.get(k).id, s.cards.get(k).id)) k++;
         for (int i = k; i < s.cards.size(); i++) {
-            if (!java.util.Objects.equals(old.cards.get(i + 1).id, s.cards.get(i).id)) return -1;
+            if (!Objects.equals(old.cards.get(i + 1).id, s.cards.get(i).id)) return -1;
         }
         return k;
     }
 
     private void endGap() {
         if (gapAnim != null) gapAnim.cancel();
+        boolean was = gone != null;
         gone = null;
         gapT = 1f;
+        if (was && rows.length > 0) {
+            applyRow(0);
+            rows[0].strip.invalidate();
+        }
     }
 
     /** A card taken off the top shelf is still fading while the gap closes (tests). */
@@ -567,10 +1007,10 @@ final class ShelfPage extends ViewGroup {
         PageModel.Shelf s = model.shelves.get(row);
         boolean poster = s.style == PageModel.Style.RANKED;
         float w = Ui.px(poster ? POSTER_W : CARD_W), h = Ui.px(poster ? POSTER_H : CARD_H);
-        float x = Ui.px(LEFT) + cols[row] * pitch(s) - rowX[row] + (poster ? Ui.px(RANK_W) : 0);
+        float x = Ui.px(LEFT) + cols[row] * pitch(s) - pos[row].value + (poster ? Ui.px(RANK_W) : 0);
         float y = rowTop[row] - targetScroll() + Ui.px(TITLE_H);
-        float grow = (CARD_SCALE - 1f) * focusT;
-        out.set(x, y, x + w + w * grow, y + h + h * grow);
+        float g = (CARD_SCALE - 1f) * share(row, cols[row]);
+        out.set(x, y, x + w + w * g, y + h + h * g);
         return true;
     }
 
@@ -593,10 +1033,10 @@ final class ShelfPage extends ViewGroup {
         menuAnim.start();
     }
 
-    /** Shelves other than the focused one dim as views (no drawing again); the focused one dims its other cards itself. */
+    /** Shelves other than the focused one dim as views (no drawing again); the focused one dims its other cards. */
     private void applyMenu() {
         for (int r = 0; r < rows.length; r++) rows[r].setAlpha(r == focusRow ? 1f : 1f - MENU_DIM * menuT);
-        invalidateRow(focusRow);
+        for (int r = 0; r < rows.length; r++) applyRow(r);
     }
 
     boolean menuOpen() {
@@ -659,10 +1099,6 @@ final class ShelfPage extends ViewGroup {
         return s.style == PageModel.Style.RANKED ? Ui.px(RANK_W + POSTER_W + POSTER_GAP) : Ui.px(CARD_W + CARD_GAP);
     }
 
-    private float itemWidth(PageModel.Shelf s) {
-        return s.style == PageModel.Style.RANKED ? Ui.px(RANK_W + POSTER_W) : Ui.px(CARD_W);
-    }
-
     private boolean focusable(int r) {
         return r >= 0 && r < model.shelves.size() && !model.shelves.get(r).cards.isEmpty();
     }
@@ -700,7 +1136,7 @@ final class ShelfPage extends ViewGroup {
         if (row == -1) {
             if (button > 0) {
                 button--;
-                heroLayer.invalidate();
+                updatePills(true);
             } else if (hero > 0) {
                 showHero(hero - 1);
             }
@@ -715,7 +1151,7 @@ final class ShelfPage extends ViewGroup {
         if (row == -1) {
             if (button < heroActions() - 1) {
                 button++;
-                heroLayer.invalidate();
+                updatePills(true);
             } else if (hero < model.hero.size() - 1) {
                 showHero(hero + 1);
             }
@@ -747,11 +1183,10 @@ final class ShelfPage extends ViewGroup {
     /** An embedded shelf back at its first card, as when Home goes back to its top. */
     void resetShelf() {
         if (model == null || cols.length == 0) return;
-        if (rowAnim != null) rowAnim.cancel();
         cols[0] = 0;
-        rowX[0] = 0f;
+        pos[0].snap(0f);
         markFocus(false);
-        invalidateRow(0);
+        applyRow(0);
     }
 
     /** An embedded shelf's height, its room for the chosen card's growth included. */
@@ -777,6 +1212,7 @@ final class ShelfPage extends ViewGroup {
         row = r;
         if (r == -1) button = 0;
         markFocus(true);
+        updatePills(true);
         animateScroll();
         boolean into = r >= 0;
         if (!embedded && into != intoShelves) {
@@ -798,84 +1234,78 @@ final class ShelfPage extends ViewGroup {
         return rowTop[row] - Ui.px(FOCUS_ROW_TOP);
     }
 
+    /** The page glides to the focused shelf from wherever it is, at the speed it has. */
     private void animateScroll() {
         float target = targetScroll();
-        if (scrollAnim != null) scrollAnim.cancel();
         if (Ui.reducedMotion) {
+            scroll.snap(target);
             scrollY = target;
             applyScroll();
             return;
         }
-        scrollAnim = ValueAnimator.ofFloat(scrollY, target);
-        scrollAnim.setDuration(Ui.SCROLL_MS);
-        scrollAnim.setInterpolator(Ui.EASE);
-        scrollAnim.addUpdateListener(a -> {
-            scrollY = (float) a.getAnimatedValue();
-            applyScroll();
-        });
-        scrollAnim.start();
+        scroll.target = target;
+        kick();
     }
 
-    /** Slides shelf {@code r}; only that shelf is drawn again. */
+    /**
+     * Slides shelf {@code r} to {@code target}: sent further while it is still sliding, it carries on at the speed it
+     * has (it is never put at the last press's place first). Only that shelf's strip moves.
+     */
     private void animateRow(int r, float target) {
-        if (rowAnim != null) rowAnim.end();
-        if (Ui.reducedMotion || rowX[r] == target) {
-            rowX[r] = target;
-            invalidateRow(r);
+        if (Ui.reducedMotion) {
+            pos[r].snap(target);
+            applyRow(r);
             return;
         }
-        rowAnim = ValueAnimator.ofFloat(rowX[r], target);
-        rowAnim.setDuration(Ui.SCROLL_MS);
-        rowAnim.setInterpolator(Ui.EASE);
-        rowAnim.addUpdateListener(a -> {
-            rowX[r] = (float) a.getAnimatedValue();
-            invalidateRow(r);
-        });
-        rowAnim.start();
+        pos[r].target = target;
+        kick();
     }
 
-    /** The focused card grows in while the previous one settles back; only their shelves are drawn again. */
+    /**
+     * The focused shelf's chosen card grows in while the one focus left settles back, each glide from where it is;
+     * along a shelf the growth goes with the slide from card to card (see applyRow).
+     */
     private void markFocus(boolean animate) {
         int newRow = isFocused() ? row : Integer.MIN_VALUE;
-        int newCol = newRow >= 0 ? cols[newRow] : 0;
-        if (newRow == focusRow && newCol == focusCol) return;
-        if (newRow != focusRow) invalidate();   // the focused shelf draws last
         boolean rowChanged = newRow != focusRow;
-        prevRow = focusRow;
-        prevCol = focusCol;
-        prevT = focusT;
         focusRow = newRow;
-        focusCol = newCol;
-        if (rowChanged && menuT > 0f) applyMenu();
-        if (focusAnim != null) focusAnim.cancel();
-        if (!animate || Ui.reducedMotion) {
-            focusT = 1f;
-            prevT = 0f;
-            invalidateRow(prevRow);
-            invalidateRow(focusRow);
-            return;
+        focusCol = newRow >= 0 ? cols[newRow] : 0;
+        if (rowChanged) {
+            invalidate();   // the focused shelf draws last
+            if (menuT > 0f) applyMenu();
         }
-        focusT = 0f;
-        final float prevStart = prevT;
-        focusAnim = ValueAnimator.ofFloat(0f, 1f);
-        focusAnim.setDuration(Ui.FOCUS_MS);
-        focusAnim.setInterpolator(Ui.EASE);
-        focusAnim.addUpdateListener(a -> {
-            float t = (float) a.getAnimatedValue();
-            focusT = t;
-            prevT = prevStart * (1f - t);
-            invalidateRow(prevRow);
-            invalidateRow(focusRow);
-        });
-        focusAnim.start();
+        boolean instant = !animate || Ui.reducedMotion;
+        for (int r = 0; r < grow.length; r++) {
+            float target = r == newRow ? 1f : 0f;
+            if (instant) {
+                if (grow[r].value != target || grow[r].moving()) {
+                    grow[r].snap(target);
+                    applyRow(r);
+                }
+            } else if (grow[r].target != target) {
+                grow[r].target = target;
+            }
+        }
+        if (!instant) kick();
+    }
+
+    /** The hero's buttons: the chosen one lit while the hero has focus, the change crossfading over 140 ms. */
+    private void updatePills(boolean animate) {
+        boolean on = model != null && isFocused() && row == -1 && !model.hero.isEmpty();
+        heroPills.focus(on ? button : -1, animate);
+    }
+
+    /** How far hero button {@code i} is towards its focused look, 0 to 1 (tests). */
+    float heroButtonFocus(int i) {
+        return heroPills.level(i);
     }
 
     @Override
     protected void onFocusChanged(boolean gainFocus, int direction, android.graphics.Rect previouslyFocusedRect) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
         markFocus(true);
+        updatePills(true);
         schedule();
-        invalidateAll();
     }
 
     // ---- Hero carousel ----------------------------------------------------------------------
@@ -885,6 +1315,7 @@ final class ShelfPage extends ViewGroup {
         heroFrom = hero;
         hero = index;
         button = 0;
+        updatePills(false);
         if (heroAnim != null) heroAnim.cancel();
         if (Ui.reducedMotion) {
             heroFade = 1f;
@@ -944,22 +1375,53 @@ final class ShelfPage extends ViewGroup {
     @Override
     protected void onDetachedFromWindow() {
         removeCallbacks(advance);
+        if (framing) {
+            framing = false;
+            Choreographer.getInstance().removeFrameCallback(frame);
+            settleGlides();
+        }
         super.onDetachedFromWindow();
     }
+
+    // ---- The bars' glass --------------------------------------------------------------------
 
     /** The last hero frost made, and what it was made from: a tab switch back, or the bar coming back, reuses it. */
     private Bitmap heroFrost;
     private Object heroFrostOf, heroFrostArt;
+    /** A frost being blurred off the main thread, and what it is of; a newer one, or a new background, outdates it. */
+    private boolean frostPending;
+    private Object frostPendingOf, frostPendingArt;
+    private int frostTicket;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private static ExecutorService frostThread;
+
+    /** One background thread shared by the pages, for blurring their heroes' frost. */
+    private static synchronized ExecutorService frostThread() {
+        if (frostThread == null) {
+            frostThread = Executors.newSingleThreadExecutor(r -> {
+                Thread t = new Thread(r, "hero-frost");
+                t.setDaemon(true);
+                t.setPriority(Thread.NORM_PRIORITY - 1);
+                return t;
+            });
+        }
+        return frostThread;
+    }
 
     /**
      * A small blurred copy of the hero's background, for the glass of the bars above it. While the page is still
      * loading that is the page's plain background, so the bar never keeps the frost of the page it came from.
+     *
+     * The page's first frost is made at once. After that, a new hero's is blurred off the main thread, so a hero
+     * turning over never holds up a frame: the frost before it is given meanwhile, and once the new one is ready
+     * the listener hears {@link Listener#onBackdropChanged} and asks again.
      */
     Bitmap backdrop() {
         PageModel.Feature f = currentHero();
         boolean game = f != null && f.game != null;
         Bitmap art = f == null || game ? null : images.peek(f.imageUrl, getWidth());
         if (heroFrost != null && heroFrostOf == f && heroFrostArt == art) return heroFrost;
+        if (frostPending && frostPendingOf == f && frostPendingArt == art) return heroFrost;
         Bitmap small = Bitmap.createBitmap(Backdrop.W, Backdrop.H, Bitmap.Config.ARGB_8888);
         Canvas c = new Canvas(small);
         if (game) {
@@ -967,11 +1429,31 @@ final class ShelfPage extends ViewGroup {
         } else {
             painter.drawBackground(c, Backdrop.W, Backdrop.H, f, art);
         }
-        Backdrop.blur(small, Backdrop.RADIUS);
-        heroFrost = small;
-        heroFrostOf = f;
-        heroFrostArt = art;
-        return small;
+        if (heroFrost == null) {
+            Backdrop.blur(small, Backdrop.RADIUS);
+            frostTicket++;
+            frostPending = false;
+            heroFrost = small;
+            heroFrostOf = f;
+            heroFrostArt = art;
+            return small;
+        }
+        int ticket = ++frostTicket;
+        frostPending = true;
+        frostPendingOf = f;
+        frostPendingArt = art;
+        frostThread().execute(() -> {
+            Backdrop.blur(small, Backdrop.RADIUS);
+            main.post(() -> {
+                if (ticket != frostTicket) return;   // outdated while it was blurred
+                frostPending = false;
+                heroFrost = small;
+                heroFrostOf = f;
+                heroFrostArt = art;
+                if (listener != null && model != null) listener.onBackdropChanged(this);
+            });
+        });
+        return heroFrost;
     }
 
     /**
@@ -1068,7 +1550,9 @@ final class ShelfPage extends ViewGroup {
     }
 
     private Bitmap heroArt(PageModel.Feature f, int w) {
-        return f == null || f.imageUrl == null ? null : images.get(f.imageUrl, w, false, heroArtIn);
+        if (f == null || f.imageUrl == null) return null;
+        // The screen's own size through the cache of named pictures; a small copy (the bars' frost) asks directly
+        return w == getWidth() ? images.get(heroArt(f).picture, heroArtIn) : images.get(f.imageUrl, w, false, heroArtIn);
     }
 
     /**
@@ -1079,8 +1563,8 @@ final class ShelfPage extends ViewGroup {
      * under them takes the same scrims from its own pass.
      */
     private Bitmap teamColours(Sports.Game g, boolean clear) {
-        String key = g.id + (clear ? "/clear" : "/dark");
-        Bitmap b = teamColours.get(key);
+        Map<String, Bitmap> made = clear ? clearColours : darkColours;
+        Bitmap b = made.get(g.id);
         if (b != null) return b;
         int w = Backdrop.W, h = Backdrop.H;
         b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
@@ -1095,8 +1579,8 @@ final class ShelfPage extends ViewGroup {
             p.setShader(s);
             c.drawRect(0, 0, w, h, p);
         }
-        if (teamColours.size() >= 4) teamColours.remove(teamColours.keySet().iterator().next());
-        teamColours.put(key, b);
+        if (made.size() >= 4) made.remove(made.keySet().iterator().next());
+        made.put(g.id, b);
         return b;
     }
 
@@ -1155,8 +1639,12 @@ final class ShelfPage extends ViewGroup {
             int layer = c.saveLayerAlpha(0, 0, w, fadeH, Math.round(255 * scrolled));
             c.clipRect(0, 0, w, fadeH);
             drawChild(c, backdropLayer, getDrawingTime());
-            topFade.setShader(cached("topfade" + fadeH, () -> new LinearGradient(0, 0, 0, fadeH,
-                    new int[] {0xFF000000, 0xF2000000, 0x00000000}, new float[] {0f, 0.6f, 1f}, Shader.TileMode.CLAMP)));
+            if (topFadeShader == null || topFadeH != fadeH) {
+                topFadeShader = new LinearGradient(0, 0, 0, fadeH,
+                        new int[] {0xFF000000, 0xF2000000, 0x00000000}, new float[] {0f, 0.6f, 1f}, Shader.TileMode.CLAMP);
+                topFadeH = fadeH;
+            }
+            topFade.setShader(topFadeShader);
             c.drawRect(0, 0, w, fadeH, topFade);
             c.restoreToCount(layer);
             drawTopDim(c, w, fadeH, scrolled);
@@ -1169,6 +1657,8 @@ final class ShelfPage extends ViewGroup {
         topFade.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
     }
 
+    private Shader topFadeShader, topDimShader;
+    private float topFadeH, topDimH;
     private final Paint topDim = new Paint();
 
     /**
@@ -1176,49 +1666,79 @@ final class ShelfPage extends ViewGroup {
      * picture still shows there. The bar's glass frosts the same ({@link #shelvesBackdrop}).
      */
     private void drawTopDim(Canvas c, int w, float fadeH, float alpha) {
-        topDim.setShader(cached("topdim" + fadeH, () -> new LinearGradient(0, 0, 0, fadeH,
-                TOP_DIM, 0x00000000, Shader.TileMode.CLAMP)));
+        if (topDimShader == null || topDimH != fadeH) {
+            topDimShader = new LinearGradient(0, 0, 0, fadeH, TOP_DIM, 0x00000000, Shader.TileMode.CLAMP);
+            topDimH = fadeH;
+        }
+        topDim.setShader(topDimShader);
         topDim.setAlpha(Math.round(255 * alpha));
         c.drawRect(0, 0, w, fadeH, topDim);
     }
 
+    /** The hero's logo or name, pods, story and buttons, as FirePlayer lays them out; a new hero fades in over the old. */
     private void drawHeroText(Canvas c, float alpha) {
         if (model.hero.isEmpty()) return;
         float shift = -scrollY;
-        int focusedButton = isFocused() && row == -1 ? button : -1;
         if (heroFrom >= 0 && heroFade < 1f) {
-            drawHeroBlock(c, model.hero.get(heroFrom), shift, alpha * (1f - heroFade), -1);
-            drawHeroBlock(c, currentHero(), shift, alpha * heroFade, focusedButton);
+            drawHeroBlock(c, model.hero.get(heroFrom), shift, alpha * (1f - heroFade), null);
+            drawHeroBlock(c, currentHero(), shift, alpha * heroFade, heroPills);
         } else {
-            drawHeroBlock(c, currentHero(), shift, alpha, focusedButton);
+            drawHeroBlock(c, currentHero(), shift, alpha, heroPills);
         }
         if (model.hero.size() > 1) drawDots(c, shift, alpha);
     }
 
-    private void drawHeroBlock(Canvas c, PageModel.Feature f, float shift, float alpha, int focusedButton) {
+    /** A hero's pictures, named once (the hero is drawn on every frame of a scroll or a fade). */
+    private static final class HeroArt {
+        final ImageCache.Ref picture, logo, away, home;
+
+        HeroArt(PageModel.Feature f, int width) {
+            picture = new ImageCache.Ref(f.imageUrl, width, false);
+            logo = new ImageCache.Ref(f.logoUrl, Ui.px(600), true);
+            away = f.game == null ? null : new ImageCache.Ref(Sports.logo(f.game.away.logo, 300), Ui.px(220), true);
+            home = f.game == null ? null : new ImageCache.Ref(Sports.logo(f.game.home.logo, 300), Ui.px(220), true);
+        }
+    }
+
+    private final Map<PageModel.Feature, HeroArt> heroArts = new java.util.IdentityHashMap<>();
+
+    private HeroArt heroArt(PageModel.Feature f) {
+        int w = getWidth();
+        HeroArt a = heroArts.get(f);
+        if (a == null || a.picture.width != w) {
+            if (heroArts.size() > 32) heroArts.clear();
+            a = new HeroArt(f, w);
+            heroArts.put(f, a);
+        }
+        return a;
+    }
+
+    private void drawHeroBlock(Canvas c, PageModel.Feature f, float shift, float alpha, HeroLook.PillFocus focus) {
         if (f == null || alpha <= 0.01f) return;
+        HeroArt pictures = heroArt(f);
         painter.setFade(alpha < 0.99f ? alpha : 1f);
         c.save();
         c.translate(0, shift);
         if (f.game != null) {
-            Bitmap away = images.get(Sports.logo(f.game.away.logo, 300), Ui.px(220), true, invalidator);
-            Bitmap home = images.get(Sports.logo(f.game.home.logo, 300), Ui.px(220), true, invalidator);
+            Bitmap away = images.get(pictures.away, heroArt);
+            Bitmap home = images.get(pictures.home, heroArt);
             painter.drawGame(c, f.game, away, home, Ui.px(400));
         }
-        Bitmap logo = f.logoUrl == null ? null : images.get(f.logoUrl, Ui.px(600), true, invalidator);
-        painter.drawText(c, Ui.px(LEFT), Ui.px(HERO_BOTTOM), f, logo, focusedButton, 2, Ui.px(f.game != null ? 820 : 880));
+        Bitmap logo = images.get(pictures.logo, heroArt);
+        painter.drawHero(c, Ui.px(LEFT), Ui.px(HERO_BOTTOM), f, logo, focus, Ui.px(f.game != null ? 820 : 880));
         c.restore();
         painter.setFade(1f);
     }
 
+    /** Where the hero is among its titles: the current one a short bar, the others dots (FirePlayer's). */
     private void drawDots(Canvas c, float shift, float alpha) {
         int n = model.hero.size();
-        float d = Ui.px(10), gap = Ui.px(12), current = Ui.px(28);
+        float d = Ui.px(10), gap = Ui.px(10), current = Ui.px(28);
         float total = (n - 1) * (d + gap) + current;
         float x = Ui.px(RIGHT) - total, cy = Ui.px(HERO_BOTTOM) - Ui.px(32) + shift;
         for (int i = 0; i < n; i++) {
             float w = i == hero ? current : d;
-            fill.setColor(i == hero ? 0xF2FFFFFF : 0x66FFFFFF);
+            fill.setColor(i == hero ? 0xFFFFFFFF : 0x59FFFFFF);
             fill.setAlpha(Math.round(fill.getAlpha() * alpha));
             rect.set(x, cy - d / 2f, x + w, cy + d / 2f);
             c.drawRoundRect(rect, d / 2f, d / 2f, fill);
@@ -1226,75 +1746,20 @@ final class ShelfPage extends ViewGroup {
         }
     }
 
-    /**
-     * Shelf {@code r} in its own part, whose top is ROW_MARGIN above the shelf: its title, then its
-     * cards, the focused one last, above its neighbours. A shelf far off screen is left blank until
-     * it comes near (see applyScroll), so it does not ask for its artwork early.
-     */
-    private void drawRow(Canvas c, int r) {
-        if (model == null || r >= model.shelves.size()) return;
-        rowDrawn[r] = near(r);
-        if (!rowDrawn[r]) return;
-        int w = getWidth();
-        PageModel.Shelf s = model.shelves.get(r);
-        float top = Ui.px(ROW_MARGIN);
-        c.drawText(s.title, Ui.px(LEFT), top + Ui.px(36), shelfTitle);
-        float cardTop = top + Ui.px(TITLE_H);
-        float pitch = pitch(s), focusedX = Float.NaN;
-        boolean closing = r == 0 && s == this.top && gone != null;
-        // While a card's menu is open, the shelf's other cards dim back
-        boolean dim = r == focusRow && menuT > 0f;
-        if (dim) c.saveLayerAlpha(0, 0, w, rows[r].getHeight(), Math.round(255 * (1f - MENU_DIM * menuT)));
-        if (closing) drawGone(c, s, Ui.px(LEFT) + goneAt * pitch - rowX[r], cardTop);
-        int first = Math.max(0, (int) Math.floor((rowX[r] - Ui.px(LEFT)) / pitch) - 1);
-        for (int i = first; i < s.cards.size(); i++) {
-            float x = Ui.px(LEFT) + i * pitch - rowX[r] + roomBefore(r, i, s);
-            // The card taken away keeps its room (grown, if it was the chosen one) while the gap closes
-            if (closing && i >= goneAt) x += (pitch + growth(s) * goneFocus) * (1f - gapT);
-            if (x > w) break;
-            float t = focusAmount(r, i);
-            if (r == focusRow && i == focusCol && t > 0f) {
-                focusedX = x;
-                continue;   // drawn last, above its neighbours
-            }
-            drawCard(c, s, s.cards.get(i), x, cardTop, t, 1f);
-        }
-        if (dim) c.restore();
-        if (!Float.isNaN(focusedX)) drawCard(c, s, s.cards.get(focusCol), focusedX, cardTop, focusT, 1f - menuT);
-        // Ask for the next card's artwork before it scrolls in
-        int ahead = (int) ((rowX[r] + w) / pitch) + 1;
-        if (ahead < s.cards.size()) prefetch(s, s.cards.get(ahead));
-    }
-
     /** The card taken away, fading and shrinking a little where it was while the gap closes. */
-    private void drawGone(Canvas c, PageModel.Shelf s, float x, float top) {
+    private void drawGone(Canvas c, PageModel.Shelf s, float x, float top, Runnable onLoaded) {
         float fade = Math.max(0f, 1f - gapT * 1.6f);
-        if (fade <= 0f) return;
+        if (fade <= 0f || gone == null) return;
         float w = Ui.px(CARD_W), h = Ui.px(CARD_H), k = 1f - 0.12f * gapT;
         int saved = c.saveLayerAlpha(x - w, top - h, x + 2 * w, top + 2 * h, Math.round(255 * fade));
         c.scale(k, k, x + w / 2f, top + h / 2f);
-        drawCard(c, s, gone, x, top, goneFocus, 1f);
+        drawCard(c, s, gone, goneLabels, x, top, goneFocus, 1f, onLoaded);
         c.restoreToCount(saved);
     }
 
     /** How much wider the chosen card is than the others. */
     private static float growth(PageModel.Shelf s) {
         return (CARD_SCALE - 1f) * Ui.px(s.style == PageModel.Style.RANKED ? POSTER_W : CARD_W);
-    }
-
-    /** How far card {@code i} moves along for the grown cards before it (the chosen one, and the one settling back). */
-    private float roomBefore(int r, int i, PageModel.Shelf s) {
-        float grow = growth(s);
-        float room = 0f;
-        if (r == focusRow && i > focusCol) room += grow * focusT;
-        if (r == prevRow && i > prevCol && prevCol != focusCol) room += grow * prevT;
-        return room;
-    }
-
-    private float focusAmount(int r, int i) {
-        if (r == focusRow && i == focusCol) return focusT;
-        if (r == prevRow && i == prevCol) return prevT;
-        return 0f;
     }
 
     private void prefetch(PageModel.Shelf s, PageModel.Card card) {
@@ -1305,29 +1770,30 @@ final class ShelfPage extends ViewGroup {
         return Math.round((s.style == PageModel.Style.RANKED ? Ui.px(POSTER_W) : Ui.px(CARD_W)) * CARD_SCALE);
     }
 
-    /** One card at {@code x}, grown by {@code focus}; {@code captions} is how much its title and line underneath show. */
-    private void drawCard(Canvas c, PageModel.Shelf s, PageModel.Card card, float x, float top, float focus, float captions) {
+    /**
+     * One card at {@code x}, grown by {@code focus}; {@code captions} is how much its title and line underneath show.
+     * Its artwork arriving runs {@code onLoaded}, which draws again only what shows it.
+     */
+    private void drawCard(Canvas c, PageModel.Shelf s, PageModel.Card card, Labels labels, float x, float top, float focus,
+            float captions, Runnable onLoaded) {
         float w, h;
         float ix = x;
         if (s.style == PageModel.Style.RANKED) {
             w = Ui.px(POSTER_W);
             h = Ui.px(POSTER_H);
             ix = x + Ui.px(RANK_W);
-            // The rank stands just left of the poster, tucked a little behind it; "10" is narrowed to fit
-            String n = String.valueOf(card.rank);
-            float tuck = Ui.px(10), room = Ui.px(RANK_W + 6) + tuck;
-            rank.setTextSize(Ui.px(230));
-            float tw = rank.measureText(n);
-            if (tw > room) rank.setTextSize(Ui.px(230) * room / tw);
-            c.drawText(n, ix + tuck, top + h - Ui.px(2), rank);
+            // The rank stands just left of the poster, tucked a little behind it (sized with the card's labels)
+            rank.setTextSize(labels.rankSize);
+            c.drawText(labels.rankText, ix + Ui.px(10), top + h - Ui.px(2), rank);
         } else {
             w = Ui.px(CARD_W);
             h = Ui.px(CARD_H);
         }
+        CardShaders look = cardShaders(w, h);
         float scale = 1f + (CARD_SCALE - 1f) * focus;
         c.save();
         c.scale(scale, scale, ix, top);
-        // Cards draw in their own coordinates, so their gradients can be built once and reused
+        // Cards draw in their own coordinates, so their gradients are built once per size and reused
         c.translate(ix, top);
         rect.set(0, 0, w, h);
         float r = Ui.px(RADIUS);
@@ -1341,22 +1807,22 @@ final class ShelfPage extends ViewGroup {
         }
         switch (s.style) {
             case SCORE:
-                drawScoreCard(c, card.game, w, h, r);
+                drawScoreCard(c, card.game, w, h, r, onLoaded);
                 break;
             case CONTINUE:
-                Bitmap b = card.imageUrl == null ? null : images.get(card.imageUrl, cardImageWidth(s), false, invalidator);
+                Bitmap b = images.get(labels.art, onLoaded);
                 if (b != null) drawBitmap(c, b, rect, r);
-                else if (card.imageUrl != null) drawImage(c, null, rect, r, 0);   // its artwork is on the way
-                else drawTitleCard(c, card.title, w, h, r);
-                drawProgress(c, card.progress, w, h, r);
+                else if (card.imageUrl != null) drawImage(c, null, rect, r, onLoaded);   // its artwork is on the way
+                else drawTitleCard(c, labels, card.title, look, w, h, r);
+                drawProgress(c, card.progress, look, w, h, r);
                 break;
             default:
-                drawImage(c, card.imageUrl, rect, r, cardImageWidth(s));
+                drawImage(c, labels.art, rect, r, onLoaded);
                 break;
         }
         rect.set(0, 0, w, h);
         if (focus > 0f) {
-            sheen.setShader(cached("sheen" + h, () -> new LinearGradient(0, 0, 0, h * 0.55f, 0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP)));
+            sheen.setShader(look.sheen);
             sheen.setAlpha(Math.round(255 * focus));
             c.drawRoundRect(rect, r, r, sheen);
         }
@@ -1380,10 +1846,8 @@ final class ShelfPage extends ViewGroup {
         }
         // Captions move down with the grown card instead of being covered by it
         float capTop = top + h * scale;
-        c.drawText(TextUtils.ellipsize(card.title, cardTitle, w, TextUtils.TruncateAt.END).toString(), ix, capTop + Ui.px(34), cardTitle);
-        if (!card.subtitle.isEmpty()) {
-            c.drawText(TextUtils.ellipsize(card.subtitle, cardSub, w, TextUtils.TruncateAt.END).toString(), ix, capTop + Ui.px(62), cardSub);
-        }
+        c.drawText(labels.title, ix, capTop + Ui.px(34), cardTitle);
+        if (!labels.subtitle.isEmpty()) c.drawText(labels.subtitle, ix, capTop + Ui.px(62), cardSub);
         cardTitle.setAlpha(0xF2);
         cardSub.setAlpha(0x99);
     }
@@ -1391,14 +1855,41 @@ final class ShelfPage extends ViewGroup {
     private final TextPaint titleCard = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint progressPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
+    /** A card's gradients, made once for each card size (cards and posters). */
+    private static final class CardShaders {
+        final float w, h;
+        final Shader sheen, plain, progressShade, progressBlue;
+
+        CardShaders(float w, float h) {
+            this.w = w;
+            this.h = h;
+            sheen = new LinearGradient(0, 0, 0, h * 0.55f, 0x2EFFFFFF, 0x00FFFFFF, Shader.TileMode.CLAMP);
+            plain = new LinearGradient(0, 0, w, h, 0xFF363A42, 0xFF1E2025, Shader.TileMode.CLAMP);
+            progressShade = new LinearGradient(0, h * 0.55f, 0, h, 0x00000000, 0x8C000000, Shader.TileMode.CLAMP);
+            float bottom = h - Ui.px(16);
+            progressBlue = new LinearGradient(0, bottom - Ui.px(6), 0, bottom, 0xFF4DB0FF, 0xFF0088FF, Shader.TileMode.CLAMP);
+        }
+    }
+
+    private CardShaders cardLook, posterLook;
+
+    private CardShaders cardShaders(float w, float h) {
+        if (cardLook != null && cardLook.w == w && cardLook.h == h) return cardLook;
+        if (posterLook != null && posterLook.w == w && posterLook.h == h) return posterLook;
+        CardShaders made = new CardShaders(w, h);
+        if (h == Ui.px(POSTER_H)) posterLook = made;
+        else cardLook = made;
+        return made;
+    }
+
     /** A card with no artwork (FirePlayer couldn't match it on TMDB): its title, centred on graphite. */
-    private void drawTitleCard(Canvas c, String title, float w, float h, float radius) {
+    private void drawTitleCard(Canvas c, Labels labels, String title, CardShaders look, float w, float h, float radius) {
         fill.setColor(0xFF000000);   // opaque: a shader takes the paint's alpha
-        fill.setShader(cached("titlecard" + h, () -> new LinearGradient(0, 0, w, h, 0xFF363A42, 0xFF1E2025, Shader.TileMode.CLAMP)));
+        fill.setShader(look.plain);
         c.drawRoundRect(rect, radius, radius, fill);
         fill.setShader(null);
-        String t = TextUtils.ellipsize(title, titleCard, w - Ui.px(48), TextUtils.TruncateAt.END).toString();
-        c.drawText(t, w / 2f, h * 0.46f - (titleCard.ascent() + titleCard.descent()) / 2f, titleCard);
+        if (labels.plain == null) labels.plain = TextUtils.ellipsize(title, titleCard, w - Ui.px(48), TextUtils.TruncateAt.END).toString();
+        c.drawText(labels.plain, w / 2f, h * 0.46f - (titleCard.ascent() + titleCard.descent()) / 2f, titleCard);
     }
 
     /**
@@ -1406,11 +1897,10 @@ final class ShelfPage extends ViewGroup {
      * at its top edge, as glass catches light) on a faint frosted track near the card's foot, over
      * a soft shade so it reads on bright artwork too.
      */
-    private void drawProgress(Canvas c, float progress, float w, float h, float radius) {
+    private void drawProgress(Canvas c, float progress, CardShaders look, float w, float h, float radius) {
         if (progress < 0f) return;
         progressPaint.setColor(0xFF000000);
-        progressPaint.setShader(cached("progressshade" + h, () -> new LinearGradient(0, h * 0.55f, 0, h,
-                0x00000000, 0x8C000000, Shader.TileMode.CLAMP)));
+        progressPaint.setShader(look.progressShade);
         c.drawRoundRect(rect, radius, radius, progressPaint);
         progressPaint.setShader(null);
         float side = Ui.px(18), bar = Ui.px(6), bottom = h - Ui.px(16), track = w - 2 * side;
@@ -1419,10 +1909,8 @@ final class ShelfPage extends ViewGroup {
         progressPaint.setColor(0x59FFFFFF);
         c.drawRoundRect(r, bar / 2f, bar / 2f, progressPaint);
         r.right = side + Math.max(bar, track * progress);
-        final float top = r.top, foot = r.bottom;
         progressPaint.setColor(0xFF000000);
-        progressPaint.setShader(cached("progressblue" + h, () -> new LinearGradient(0, top, 0, foot,
-                0xFF4DB0FF, 0xFF0088FF, Shader.TileMode.CLAMP)));
+        progressPaint.setShader(look.progressBlue);
         c.drawRoundRect(r, bar / 2f, bar / 2f, progressPaint);
         progressPaint.setShader(null);
         rect.set(0, 0, w, h);
@@ -1451,24 +1939,8 @@ final class ShelfPage extends ViewGroup {
         return b;
     }
 
-    private interface ShaderMaker {
-        Shader make();
-    }
-
-    private final Map<String, Shader> gradientCache = new java.util.HashMap<>();
-
-    private Shader cached(String key, ShaderMaker maker) {
-        Shader s = gradientCache.get(key);
-        if (s == null) {
-            if (gradientCache.size() > 300) gradientCache.clear();
-            s = maker.make();
-            gradientCache.put(key, s);
-        }
-        return s;
-    }
-
-    private void drawImage(Canvas c, String url, RectF r, float radius, int decodeWidth) {
-        Bitmap b = url == null ? null : images.get(url, decodeWidth, false, invalidator);
+    private void drawImage(Canvas c, ImageCache.Ref art, RectF r, float radius, Runnable onLoaded) {
+        Bitmap b = images.get(art, onLoaded);
         if (b == null) {
             fill.setColor(0x1AFFFFFF);
             c.drawRoundRect(r, radius, radius, fill);
@@ -1499,7 +1971,8 @@ final class ShelfPage extends ViewGroup {
      * to the card, the size the score fits at, the logos' addresses and the card's colours.
      */
     private final class ScoreCard {
-        final String status, leftChip, rightChip, awayLogo, homeLogo;
+        final String status, leftChip, rightChip;
+        final ImageCache.Ref awayLogo, homeLogo;
         final float leftChipW, rightChipW, scoreSize;
         final int leftChipColor;
         final Shader teams;
@@ -1519,8 +1992,8 @@ final class ShelfPage extends ViewGroup {
             rightChip = chipText(g.network().toUpperCase());
             leftChipW = chip.measureText(leftChip) + Ui.px(18);
             rightChipW = chip.measureText(rightChip) + Ui.px(18);
-            awayLogo = Sports.logo(g.away.logo, 160);
-            homeLogo = Sports.logo(g.home.logo, 160);
+            awayLogo = new ImageCache.Ref(Sports.logo(g.away.logo, 160), Math.round(logo), true);
+            homeLogo = new ImageCache.Ref(Sports.logo(g.home.logo, 160), Math.round(logo), true);
             // Each team's own colour, a little deeper towards the split down the middle
             int away = FeaturePainter.teamTone(g.away.color, FeaturePainter.CARD_TONE);
             int home = FeaturePainter.teamTone(g.home.color, FeaturePainter.CARD_TONE);
@@ -1535,18 +2008,24 @@ final class ShelfPage extends ViewGroup {
     }
 
     private static final int SCORE_LOGO = 76;
+    /** Each game's score card, by the game it shows (a refresh brings new games, and so new cards). */
     private final Map<Sports.Game, ScoreCard> scoreCards = new java.util.HashMap<>();
     private Shader scoreShade, logoHalo;
     private final Paint halo = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final RectF chipBox = new RectF(), logoBox = new RectF();
 
-    /** A game: the teams' colours split down the card, both logos, the score or the start time, the channel. */
-    private void drawScoreCard(Canvas c, Sports.Game g, float w, float h, float radius) {
+    private ScoreCard scoreCard(Sports.Game g) {
         ScoreCard card = scoreCards.get(g);
         if (card == null) {
-            card = new ScoreCard(g, w, h);   // not in the model's score shelves: worked out now, once
+            card = new ScoreCard(g, Ui.px(CARD_W), Ui.px(CARD_H));
             scoreCards.put(g, card);
         }
+        return card;
+    }
+
+    /** A game: the teams' colours split down the card, both logos, the score or the start time, the channel. */
+    private void drawScoreCard(Canvas c, Sports.Game g, float w, float h, float radius, Runnable onLoaded) {
+        ScoreCard card = scoreCard(g);
         if (scoreShade == null) scoreShade = new LinearGradient(0, 0, 0, h, 0x14FFFFFF, 0x40000000, Shader.TileMode.CLAMP);
         rect.set(0, 0, w, h);
         fill.setColor(0xFF000000);   // opaque: the paint keeps the alpha of whatever it drew last, which would show through
@@ -1563,14 +2042,10 @@ final class ShelfPage extends ViewGroup {
             logoHalo = new android.graphics.RadialGradient(0, 0, logo * 0.8f, 0x66000000, 0x00000000, Shader.TileMode.CLAMP);
         }
         halo.setShader(logoHalo);
-        for (float x : new float[] {ax, hx}) {
-            c.save();
-            c.translate(x, ly);
-            c.drawCircle(0, 0, logo * 0.8f, halo);
-            c.restore();
-        }
-        drawLogo(c, card.awayLogo, ax, ly, logo);
-        drawLogo(c, card.homeLogo, hx, ly, logo);
+        drawHalo(c, ax, ly, logo);
+        drawHalo(c, hx, ly, logo);
+        drawLogo(c, card.awayLogo, ax, ly, logo, onLoaded);
+        drawLogo(c, card.homeLogo, hx, ly, logo, onLoaded);
         c.drawText(g.away.abbr, ax, ly + logo / 2f + Ui.px(30), abbr);
         c.drawText(g.home.abbr, hx, ly + logo / 2f + Ui.px(30), abbr);
         bigScore.setTextSize(g.live() || g.over() ? card.scoreSize : Ui.px(44));
@@ -1599,6 +2074,13 @@ final class ShelfPage extends ViewGroup {
         drawChip(c, card.rightChip, card.rightChipW, r.right - Ui.px(14), chipY, 0x4D000000, false);
     }
 
+    private void drawHalo(Canvas c, float x, float y, float logo) {
+        c.save();
+        c.translate(x, y);
+        c.drawCircle(0, 0, logo * 0.8f, halo);
+        c.restore();
+    }
+
     private final Paint.FontMetrics scoreMetrics = new Paint.FontMetrics(), chipMetrics = new Paint.FontMetrics();
 
     /** A small label in a rounded box, {@code w} wide, from {@code x} rightwards or leftwards. */
@@ -1613,8 +2095,8 @@ final class ShelfPage extends ViewGroup {
     }
 
     /** A team's logo, at the address worked out with its card. */
-    private void drawLogo(Canvas c, String logoUrl, float cx, float cy, float size) {
-        Bitmap b = images.get(logoUrl, Math.round(size), true, invalidator);
+    private void drawLogo(Canvas c, ImageCache.Ref logo, float cx, float cy, float size, Runnable onLoaded) {
+        Bitmap b = images.get(logo, onLoaded);
         if (b == null) return;
         float s = size / Math.max(b.getWidth(), b.getHeight());
         logoBox.set(cx - b.getWidth() * s / 2f, cy - b.getHeight() * s / 2f, cx + b.getWidth() * s / 2f, cy + b.getHeight() * s / 2f);
