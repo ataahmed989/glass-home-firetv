@@ -27,12 +27,10 @@ final class TmdbKeyWindow extends FrameLayout {
     interface Listener {
         void onSave(String typed);
 
-        void onRemove();
-
         void onCancel();
     }
 
-    static final String SAVE = "Save", REMOVE = "Remove Key", CANCEL = "Cancel";
+    static final String SAVE = "Save", CANCEL = "Cancel";
     private static final float CARD_W = 920, CARD_TOP = 138, PAD = 48, FIELD_H = 80, STATUS_H = 58, BUTTON_H = 70,
             BUTTON_GAP = 16, RADIUS = 44;
 
@@ -109,12 +107,16 @@ final class TmdbKeyWindow extends FrameLayout {
         return getVisibility() == VISIBLE;
     }
 
-    /** Opens on an empty field, with Remove Key when a key is saved, and brings up the keyboard. */
-    void open(boolean keySaved) {
-        buttons = keySaved ? new String[] {SAVE, REMOVE, CANCEL} : new String[] {SAVE, CANCEL};
+    /**
+     * Opens on an empty field and brings up the keyboard. A saved key is replaced by a new one, never removed: it's the
+     * one FirePlayer uses too ({@code shared}: FirePlayer is installed).
+     */
+    void open(boolean keySaved, boolean shared) {
+        buttons = new String[] {SAVE, CANCEL};
         message = (keySaved
-                ? "A key is saved. Type or paste a new one to replace it, or remove it."
+                ? "A key is saved. Type or paste a new one to replace it."
                 : "Movies, TV Shows and featured titles come from TMDB, and need a key.")
+                + (shared ? " FirePlayer uses the same key: save it here or there, once." : "")
                 + " Use the API key or the API Read Access Token from themoviedb.org, Settings, API."
                 + " Typing on your phone with the Fire TV app is easiest.";
         bodyLayout = null;
@@ -213,7 +215,6 @@ final class TmdbKeyWindow extends FrameLayout {
         if (busy || listener == null) return;
         String b = buttons[focused - 1];
         if (SAVE.equals(b)) listener.onSave(typed());
-        else if (REMOVE.equals(b)) listener.onRemove();
         else listener.onCancel();
     }
 

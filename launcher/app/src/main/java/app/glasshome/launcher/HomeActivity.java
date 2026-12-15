@@ -880,11 +880,6 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             }
 
             @Override
-            public void onRemove() {
-                removeTmdbKey();
-            }
-
-            @Override
             public void onCancel() {
                 closeKeyWindow();
             }
@@ -2874,8 +2869,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", ""));
         options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, ""));
         // Movies, TV Shows and featured titles all need the key, so it comes before them
-        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW,
-                tmdb ? "Set: select to change it" : "Not set: Movies, TV Shows and featured titles need one"));
+        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this))));
         options.add(SettingsPanel.Option.toggle("FEATURED TITLES", "Featured on streaming apps",
                 tmdb ? "" : "Needs a TMDB API key (above)",
                 tmdb, featuredTitles()));
@@ -3014,6 +3008,13 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     // ---- TMDB API key -----------------------------------------------------------------------
 
     static final String TMDB_SECTION = "TMDB", TMDB_ROW = "TMDB API Key";
+
+    /** The key's row: whether one is set, and, with FirePlayer installed, that it's the one key for both. */
+    static String tmdbStatus(boolean set, boolean fireplayer) {
+        if (set) return fireplayer ? "Set, shared with FirePlayer: select to change it" : "Set: select to change it";
+        return fireplayer ? "Not set: add one here or in FirePlayer, and both use it"
+                : "Not set: Movies, TV Shows and featured titles need one";
+    }
     /** Bumped as the key window opens or closes, so a check that comes back late finds it isn't wanted. */
     private int keyCheckGeneration;
 
@@ -3021,7 +3022,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         keyCheckGeneration++;
         // The window sits high on the screen: Fire TV's keyboard comes up over Home, which stays where it is
         getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-        keyWindow.open(!config.tmdbApiKey.isEmpty());
+        keyWindow.open(!config.tmdbApiKey.isEmpty(), KeyShare.fireplayerTrusted(this));
     }
 
     private void closeKeyWindow() {
@@ -3067,36 +3068,76 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 : "TMDB key saved. TMDB couldn't be reached to check it", Toast.LENGTH_LONG).show();
     }
 
-    private void removeTmdbKey() {
-        keyCheckGeneration++;
-        if (keepTmdbKey("")) Toast.makeText(this, "TMDB key removed", Toast.LENGTH_SHORT).show();
-    }
-
-    /** Keeps {@code key} ("" for none), and everything that uses it starts using it; false if it couldn't be kept. */
+    /**
+     * Keeps {@code key} as saved now, and everything that uses it starts using it; FirePlayer is given it at once (see
+     * {@link KeyShare}). False if it couldn't be kept. There's no removing it: a key, once saved, stays (in both apps),
+     * and a new one replaces it.
+     */
     private boolean keepTmdbKey(String key) {
         try {
-            HomeConfig.saveTmdbKey(this, key);
+            KeyShare.saveTyped(this, key);
         } catch (java.io.IOException e) {
             keyWindow.setBusy(false);
             keyWindow.setStatus("The key couldn't be saved", true);
             return false;
         }
-        config = HomeConfig.load(this);
         keyWindow.close();
         // Settings again, focus still on the key's row, which now says whether one is set
-        if (panel.isOpen()) {
+        useKey(true);
+        syncKey(true);
+        return true;
+    }
+
+    /**
+     * The key kept now is used: by Settings' row (its focus kept, or put on the row when {@code toRow}), by Movies and TV
+     * Shows as they're next shown (the one on screen at once), and by featured titles. With {@code toRow} false, the key
+     * window, if it's open, stays as it is.
+     */
+    private void useKey(boolean toRow) {
+        config = HomeConfig.load(this);
+        if (panel.isOpen() && (toRow || !keyWindow.isOpen())) {
             List<SettingsPanel.Option> options = settingsOptions();
-            int at = 0;
-            for (int i = 0; i < options.size(); i++) if (TMDB_SECTION.equals(options.get(i).section)) at = i;
+            int at = toRow ? 0 : Math.min(Math.max(panel.focusedIndex(), 0), options.size() - 1);
+            if (toRow) for (int i = 0; i < options.size(); i++) if (TMDB_SECTION.equals(options.get(i).section)) at = i;
+            boolean hadFocus = panel.hasFocus() || toRow;
             panel.setOptions(options, at);
-            panel.requestFocus();
-        } else {
+            if (hadFocus) panel.requestFocus();
+        } else if (toRow) {
             focusCapsule();
         }
-        // Movies and TV Shows load with it as they're next shown (the one on screen at once); featured titles come back
         if (page == MOVIES || page == TV) loadPage(page);
         representCurrentApp();
-        return true;
+    }
+
+    // ---- The key shared with FirePlayer --------------------------------------------------------
+
+    /** Home's last look at FirePlayer's key (uptime ms); looked at again on coming back, at most this often. */
+    private long keySyncedAt = Long.MIN_VALUE / 2;
+    private static final long KEY_SYNC_EVERY_MS = 10_000;
+    private static final android.os.Handler MAIN = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    /**
+     * Glass Home's key and FirePlayer's made one, off the main thread ({@link KeyShare#sync}): on coming back to Home,
+     * and at once ({@code now}) after a key is saved here. One FirePlayer had, or a newer one, is used here at once.
+     */
+    private void syncKey(boolean now) {
+        long t = SystemClock.uptimeMillis();
+        if (!now && t - keySyncedAt < KEY_SYNC_EVERY_MS) return;
+        keySyncedAt = t;
+        Context app = getApplicationContext();
+        runOff(pagesNet, () -> {
+            if (KeyShare.sync(app) != null) main.post(() -> {
+                if (!isDestroyed()) useKey(false);
+            });
+        });
+    }
+
+    /** FirePlayer gave Glass Home a key (its provider, on a binder thread): used at once if Home is up. */
+    static void keyShared() {
+        MAIN.post(() -> {
+            HomeActivity home = current;
+            if (home != null && !home.isDestroyed()) home.useKey(false);
+        });
     }
 
     // ---- Arranging apps ---------------------------------------------------------------------
@@ -4251,6 +4292,8 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
             continueArtRetryPosted = true;
         }
         HomeButtonService.glassHomeResumed();
+        // A key saved in FirePlayer meanwhile (or FirePlayer just installed): the two made one
+        syncKey(false);
         capsule.updateTime();
         clock.start();
         restoreFocus();

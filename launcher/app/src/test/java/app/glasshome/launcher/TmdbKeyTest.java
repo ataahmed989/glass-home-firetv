@@ -196,37 +196,33 @@ public class TmdbKeyTest {
     }
 
     @Test
-    public void aSavedKeyCanBeReplacedOrRemoved() throws Exception {
+    public void aSavedKeyCanBeReplacedNotRemoved() throws Exception {
         Application app = RuntimeEnvironment.getApplication();
         HomeConfig.saveTmdbKey(app, V3);
         TestHome h = new TestHome();
         tmdbAnswers(200);
         TmdbKeyWindow w = openKeyWindow(h);
         assertEquals("never shows the saved key", "", w.typed());
-        assertArrayEquals(new String[] {TmdbKeyWindow.SAVE, TmdbKeyWindow.REMOVE, TmdbKeyWindow.CANCEL}, w.buttons());
+        assertArrayEquals("a key, once saved, stays: a new one replaces it",
+                new String[] {TmdbKeyWindow.SAVE, TmdbKeyWindow.CANCEL}, w.buttons());
         h.press(KEYCODE_DPAD_DOWN);
         h.press(KEYCODE_DPAD_RIGHT);
-        assertEquals("Remove Key", 2, w.focusedIndex());
+        assertEquals("Cancel", 2, w.focusedIndex());
         h.press(KEYCODE_DPAD_RIGHT);
-        assertEquals("Cancel", 3, w.focusedIndex());
-        h.press(KEYCODE_DPAD_RIGHT);
-        assertEquals("stops at the last button", 3, w.focusedIndex());
+        assertEquals("stops at the last button", 2, w.focusedIndex());
         h.press(KEYCODE_DPAD_CENTER);
         assertEquals("Cancel leaves it be", V3, savedKey());
         assertEquals(Zone.SETTINGS, h.zone());
 
         openKeyWindowAgain(h);
+        w.type(V4);
         h.press(KEYCODE_DPAD_DOWN);
-        h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        TestHome.settle();
-        assertEquals("removed, which wins over apps.json's", "", savedKey());
-        assertEquals("", HomeConfig.load(h.activity).tmdbApiKey);
-        assertEquals("TMDB key removed", ShadowToast.getTextOfLatestToast());
+        for (int i = 0; i < 3; i++) TestHome.settle();
+        assertEquals("the new one in its place", V4, savedKey());
+        assertEquals(V4, HomeConfig.load(h.activity).tmdbApiKey);
         assertEquals(Zone.SETTINGS, h.zone());
-        assertEquals("Not set: Movies, TV Shows and featured titles need one", h.panel.option(3).subtitle);
-        assertFalse(h.panel.option(4).enabled);
-        assertTrue("TMDB was never asked", asked.isEmpty());
+        assertEquals("Set: select to change it", h.panel.option(3).subtitle);
     }
 
     private static void openKeyWindowAgain(TestHome h) throws InterruptedException {
