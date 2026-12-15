@@ -121,7 +121,10 @@ public class TmdbKeyTest {
         assertEquals("TMDB key saved", ShadowToast.getTextOfLatestToast());
         assertEquals("back in Settings", Zone.SETTINGS, h.zone());
         assertEquals("on the key's row", 3, h.panel.focusedIndex());
-        assertEquals("Set: select to change it", h.panel.option(3).subtitle);
+        assertEquals("Select to change it", h.panel.option(3).subtitle);
+        assertEquals("Active", h.panel.option(3).status); assertTrue(h.panel.option(3).statusOn);
+        TestHome.advance(400);
+        h.capture("tmdb-status-active.png");
         assertTrue("the featured switch can be used now", h.panel.option(4).enabled);
         assertEquals("", h.panel.option(4).subtitle);
         assertEquals("let go of", "", w.typed());
@@ -163,7 +166,10 @@ public class TmdbKeyTest {
         h.back();
         assertEquals("Back cancels, back to Settings", Zone.SETTINGS, h.zone());
         assertEquals(3, h.panel.focusedIndex());
-        assertEquals("Not set: Movies, TV Shows and featured titles need one", h.panel.option(3).subtitle);
+        assertEquals("Movies, TV Shows and featured titles need one", h.panel.option(3).subtitle);
+        assertEquals("Inactive", h.panel.option(3).status); assertFalse(h.panel.option(3).statusOn);
+        TestHome.advance(400);
+        h.capture("tmdb-status-inactive.png");
     }
 
     @Test
@@ -222,7 +228,8 @@ public class TmdbKeyTest {
         assertEquals("the new one in its place", V4, savedKey());
         assertEquals(V4, HomeConfig.load(h.activity).tmdbApiKey);
         assertEquals(Zone.SETTINGS, h.zone());
-        assertEquals("Set: select to change it", h.panel.option(3).subtitle);
+        assertEquals("Select to change it", h.panel.option(3).subtitle);
+        assertEquals("Active", h.panel.option(3).status); assertTrue(h.panel.option(3).statusOn);
     }
 
     private static void openKeyWindowAgain(TestHome h) throws InterruptedException {

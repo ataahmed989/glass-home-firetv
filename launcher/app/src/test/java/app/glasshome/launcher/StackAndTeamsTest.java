@@ -118,6 +118,14 @@ public class StackAndTeamsTest {
         for (int i = 0; i < 4 && h.weather.focusedKind() != Kind.PRAYER; i++) h.press(KEYCODE_DPAD_RIGHT);
         assertEquals(Kind.PRAYER, h.weather.focusedKind());
         h.capture("widgets-stack-prayer.png");
+        // Its list of times keeps clear of the page dots beside it, however many pages there are
+        int w = h.weather.getWidth(), ht = h.weather.getHeight();
+        android.graphics.RectF times = WidgetPanel.prayerPanel(w, new android.graphics.RectF());
+        assertEquals("the same margin each side", times.left, w - times.right, 0.5f);
+        for (int pages = 2; pages <= 4; pages++) {
+            android.graphics.RectF dots = WidgetPanel.dotsBounds(pages, w, ht, new android.graphics.RectF());
+            assertTrue(pages + " pages: dots overlap the times", dots.left - times.right >= Ui.px(10));
+        }
         h.press(KEYCODE_DPAD_CENTER);
         assertEquals("nothing opens from it: it is all on its face", Zone.WEATHER, h.zone());
     }

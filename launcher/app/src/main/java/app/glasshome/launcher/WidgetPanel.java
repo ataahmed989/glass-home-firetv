@@ -436,14 +436,24 @@ final class WidgetPanel extends View {
         }
     }
 
+    /** The page dots: their size, the gap between two, and how far their middle is from the card's right edge. */
+    static final float DOT = 7, DOT_GAP = 9, DOT_X = 16;
+
+    /** Where the page dots of {@code n} pages are on a card {@code w} x {@code h}: at its right edge, centred on its height. */
+    static RectF dotsBounds(int n, int w, int h, RectF out) {
+        float d = Ui.px(DOT), total = n * d + (n - 1) * Ui.px(DOT_GAP), x = w - Ui.px(DOT_X), y = h / 2f - total / 2f;
+        out.set(x - d / 2f, y, x + d / 2f, y + total);
+        return out;
+    }
+
     private void drawDots(Canvas c, List<Kind> p, Kind now, int w, int h) {
         int n = p.size();
-        float d = Ui.px(7), gap = Ui.px(9), x = w - Ui.px(16);
-        float total = n * d + (n - 1) * gap, y = h / 2f - total / 2f;
+        dotsBounds(n, w, h, r);
+        float d = r.width(), y = r.top;
         for (int i = 0; i < n; i++) {
             fill.setColor(p.get(i) == now ? 0xF2FFFFFF : 0x59FFFFFF);
-            c.drawCircle(x, y + d / 2f, d / 2f, fill);
-            y += d + gap;
+            c.drawCircle(r.centerX(), y + d / 2f, d / 2f, fill);
+            y += d + Ui.px(DOT_GAP);
         }
     }
 
@@ -795,23 +805,23 @@ final class WidgetPanel extends View {
         PrayerTimes.Next next = prayer.next(now);
         java.time.ZoneId zone = prayer.zone();
         float cx = w / 2f;
-        drawCrescent(c, cx, Ui.px(40), Ui.px(13), PRAYER_ACCENT);
+        // Top-down in an even rhythm: the moon, the caption, the prayer, its time and how long until it, the times, the date
+        drawCrescent(c, cx, Ui.px(38), Ui.px(13), PRAYER_ACCENT);
         caps(700, 15, PRAYER_ACCENT, Paint.Align.CENTER);
-        c.drawText("NEXT PRAYER", cx, Ui.px(84), t);
+        c.drawText("NEXT PRAYER", cx, Ui.px(78), t);
         text(300, 60, 0xFFFFFFFF, Paint.Align.CENTER);
         t.setLetterSpacing(-0.01f);
-        c.drawText(next.name(), cx, Ui.px(146), t);
+        c.drawText(next.name(), cx, Ui.px(136), t);
         text(600, 26, 0xFFFFFFFF, Paint.Align.CENTER);
-        c.drawText(next.day.time(next.index, zone), cx, Ui.px(184), t);
+        c.drawText(next.day.time(next.index, zone), cx, Ui.px(172), t);
         text(400, 18, 0xB3FFFFFF, Paint.Align.CENTER);
-        c.drawText(PrayerTimes.until(now, next.at), cx, Ui.px(211), t);
+        c.drawText(PrayerTimes.until(now, next.at), cx, Ui.px(198), t);
 
-        // Today's times (tomorrow's once Isha has passed), the next one lit
-        float inset = Ui.px(15);
-        box.set(inset, Ui.px(230), w - inset, Ui.px(420));
+        // Today's times (tomorrow's once Isha has passed), the next one lit, clear of the page dots
+        prayerPanel(w, box);
         c.drawRoundRect(box, Ui.px(16), Ui.px(16), panelFill);
         c.drawRoundRect(box, Ui.px(16), Ui.px(16), rim);
-        float rowH = box.height() / PrayerTimes.NAMES.length, x0 = box.left + Ui.px(22), x1 = box.right - Ui.px(22);
+        float rowH = box.height() / PrayerTimes.NAMES.length, x0 = box.left + Ui.px(18), x1 = box.right - Ui.px(18);
         for (int i = 0; i < PrayerTimes.NAMES.length; i++) {
             float top = box.top + rowH * i, base = top + rowH / 2f + Ui.px(7);
             boolean isNext = i == next.index;
@@ -830,7 +840,18 @@ final class WidgetPanel extends View {
         String hijri = hijriFor(now, zone);
         String method = PrayerTimes.Method.of(settings.prayerMethod()).label + (settings.prayerHanafi() ? " · Hanafi" : "");
         text(400, 13, 0x8CFFFFFF, Paint.Align.CENTER);
-        draw(c, (hijri.isEmpty() ? "" : hijri + "  ·  ") + method, cx, Ui.px(448), w - Ui.px(40));   // centred
+        draw(c, (hijri.isEmpty() ? "" : hijri + "  ·  ") + method, cx, Ui.px(442), w - 2 * Ui.px(PRAYER_SIDE));   // centred
+    }
+
+    /**
+     * The prayer card's list of times: the same margin on both sides, wide enough on the right to leave the page dots
+     * (which sit at the card's edge, half-way down, beside the list) a clear gap.
+     */
+    static final float PRAYER_SIDE = 32, PRAYER_TOP = 218, PRAYER_BOTTOM = 416;
+
+    static RectF prayerPanel(int w, RectF out) {
+        out.set(Ui.px(PRAYER_SIDE), Ui.px(PRAYER_TOP), w - Ui.px(PRAYER_SIDE), Ui.px(PRAYER_BOTTOM));
+        return out;
     }
 
     /** The next prayer: its name, time and how long until it. */
