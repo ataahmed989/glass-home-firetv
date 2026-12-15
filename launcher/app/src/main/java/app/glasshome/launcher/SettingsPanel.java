@@ -43,6 +43,9 @@ final class SettingsPanel extends View {
         int icon;
         /** Rows with a key can be put in order among the rows of their section (hold Select). */
         String key;
+        /** A small status at the row's end (the TMDB key's "Active" or "Inactive"); null for none. */
+        String status;
+        boolean statusOn;
 
         private Option(boolean toggle, String section, String title, String subtitle, String value, Bitmap thumb,
                        boolean enabled, boolean checked) {
@@ -83,6 +86,13 @@ final class SettingsPanel extends View {
             return this;
         }
 
+        /** A status at the row's end: lit blue when {@code on}, faint glass when not. */
+        Option status(String label, boolean on) {
+            status = label;
+            statusOn = on;
+            return this;
+        }
+
         /** It can be moved among its section's rows (that have keys); {@code id} says which it is. */
         Option movable(String id) {
             key = id;
@@ -109,7 +119,7 @@ final class SettingsPanel extends View {
     private final Paint thumbPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint thumbRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint track = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint heading, section, title, subtitle;
+    private final TextPaint heading, section, title, subtitle, statusText;
     private final RectF rect = new RectF();
     private final Matrix matrix = new Matrix();
     private final List<Option> options = new ArrayList<>();
@@ -150,6 +160,8 @@ final class SettingsPanel extends View {
         section.setLetterSpacing(0.14f);
         title = text(context, 500, 24, 0xFFFFFFFF);
         subtitle = text(context, 400, 17, 0xA6FFFFFF);
+        statusText = text(context, 600, 16, 0xFFFFFFFF);
+        statusText.setLetterSpacing(0.04f);
     }
 
     private static TextPaint text(Context c, int weight, int size, int color) {
@@ -499,7 +511,8 @@ final class SettingsPanel extends View {
             title.setColor(ink);
             subtitle.setColor(mix(o.enabled ? 0xA6FFFFFF : 0x4DFFFFFF, 0xB3111317, lit));
             float textLeft = left + pad + Ui.px(44);
-            float textRight = right - pad - (o.toggle || i == moving ? Ui.px(84) : o.thumb != null ? Ui.px(124) : 0);
+            float textRight = right - pad - (o.toggle || i == moving ? Ui.px(84) : o.thumb != null ? Ui.px(124)
+                    : o.status != null ? statusWidth(o.status) + Ui.px(20) : 0);
             float midY = y + (rowH - Ui.px(8)) / 2f;
             if (hasSubtitle(o)) {
                 c.drawText(TextUtils.ellipsize(o.title, title, textRight - textLeft, TextUtils.TruncateAt.END).toString(),
@@ -521,6 +534,8 @@ final class SettingsPanel extends View {
                 drawArrows(c, right - pad - Ui.px(18), midY, ink, canMove(i, -1), canMove(i, 1));
             } else if (o.toggle) {
                 drawSwitch(c, right - pad - Ui.px(68), midY, o.checked, o.enabled, f);
+            } else if (o.status != null) {
+                drawStatus(c, right - pad - Ui.px(4), midY, o.status, o.statusOn, lit);
             } else {
                 if (o.thumb != null) drawThumb(c, o.thumb, right - pad - Ui.px(112), midY - Ui.px(32), Ui.px(112), Ui.px(63), f);
             }
@@ -687,6 +702,43 @@ final class SettingsPanel extends View {
         c.drawCircle(kx, ky, d / 2f, knob);
         knob.clearShadowLayer();
         c.restoreToCount(save);
+    }
+
+    private static final float STATUS_H = 34, STATUS_DOT = 8, STATUS_PAD = 14, STATUS_GAP = 8, STATUS_END = 16;
+
+    /** How wide a status pill with {@code label} is. */
+    float statusWidth(String label) {
+        return Ui.px(STATUS_PAD + STATUS_DOT + STATUS_GAP + STATUS_END) + statusText.measureText(label);
+    }
+
+    /**
+     * Glass Home's status pill, ending at {@code right}: a glass capsule with a light in it. On, the light is FirePlayer's
+     * blue, glowing, in a blue-tinted capsule; off, it's an empty ring in a faint one. On the white highlight (as
+     * {@code lit} goes from 0 to 1) the glass and ink turn dark so it reads there too.
+     */
+    private void drawStatus(Canvas c, float right, float cy, String label, boolean on, float lit) {
+        float w = statusWidth(label), h = Ui.px(STATUS_H), r = h / 2f, left = right - w;
+        rect.set(left, cy - r, right, cy + r);
+        track.setShader(null);
+        track.setColor(on ? mix(0x2E3D8BFF, 0x1F2F78EE, lit) : mix(0x14FFFFFF, 0x0D111317, lit));
+        c.drawRoundRect(rect, r, r, track);
+        ring.setStrokeWidth(Math.max(1f, Ui.px(1.5f)));
+        ring.setColor(on ? mix(0x995C9DFF, 0x992F78EE, lit) : mix(0x2EFFFFFF, 0x33111317, lit));
+        c.drawRoundRect(rect, r, r, ring);
+        float dot = Ui.px(STATUS_DOT), dx = left + Ui.px(STATUS_PAD) + dot / 2f;
+        if (on) {
+            knob.setShader(null);
+            knob.setColor(mix(0xFF6AA8FF, 0xFF2F78EE, lit));
+            knob.setShadowLayer(Ui.px(5), 0, 0, mix(0xCC3D8BFF, 0x663D8BFF, lit));
+            c.drawCircle(dx, cy, dot / 2f, knob);
+            knob.clearShadowLayer();
+        } else {
+            ring.setColor(mix(0x8CFFFFFF, 0x80111317, lit));
+            c.drawCircle(dx, cy, dot / 2f - ring.getStrokeWidth() / 2f, ring);
+        }
+        statusText.setColor(on ? mix(0xFFD6E6FF, 0xFF1F5FCC, lit) : mix(0x99FFFFFF, 0x99111317, lit));
+        Paint.FontMetrics fm = statusText.getFontMetrics();
+        c.drawText(label, dx + dot / 2f + Ui.px(STATUS_GAP), cy - (fm.ascent + fm.descent) / 2f, statusText);
     }
 
     /** A line icon, {@code size} across, centred on (cx, cy), in {@code color}. */

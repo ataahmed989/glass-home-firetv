@@ -84,7 +84,8 @@ public class SettingsTest {
         // and the backgrounds
         assertEquals(HomeActivity.TMDB_ROW, h.panel.option(3).title);
         assertTrue(h.panel.option(3).enabled);
-        assertEquals("Not set: Movies, TV Shows and featured titles need one", h.panel.option(3).subtitle);
+        assertEquals("Movies, TV Shows and featured titles need one", h.panel.option(3).subtitle);
+        assertEquals("Inactive", h.panel.option(3).status); assertFalse(h.panel.option(3).statusOn);
         assertFalse(h.panel.option(4).enabled);
         assertEquals("Night Dunes", h.panel.option(5).title);
         assertEquals("Glow", h.panel.option(6).title);
@@ -217,11 +218,14 @@ public class SettingsTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        assertEquals("Set: select to change it", h.panel.option(3).subtitle);
+        assertEquals("Select to change it", h.panel.option(3).subtitle);
+        assertEquals("Active", h.panel.option(3).status); assertTrue(h.panel.option(3).statusOn);
         assertTrue(h.panel.option(4).enabled);
         assertTrue("on by default", h.panel.option(4).checked);
         while (h.panel.focusedIndex() < 4) h.press(KEYCODE_DPAD_DOWN);
         assertEquals(4, h.panel.focusedIndex());
+        TestHome.advance(400);
+        h.capture("tmdb-status-active-unfocused.png");
         h.press(KEYCODE_DPAD_CENTER);
         assertFalse(h.panel.option(4).checked);
         assertFalse(h.activity.getSharedPreferences("home", 0).getBoolean("featured", true));

@@ -234,10 +234,10 @@ public class KeyShareTest {
     }
 
     @Test public void settingsSaysTheKeyIsShared() {
-        assertEquals("Set, shared with FirePlayer: select to change it", HomeActivity.tmdbStatus(true, true));
-        assertEquals("Set: select to change it", HomeActivity.tmdbStatus(true, false));
-        assertEquals("Not set: add one here or in FirePlayer, and both use it", HomeActivity.tmdbStatus(false, true));
-        assertEquals("Not set: Movies, TV Shows and featured titles need one", HomeActivity.tmdbStatus(false, false));
+        assertEquals("Shared with FirePlayer · select to change it", HomeActivity.tmdbStatus(true, true));
+        assertEquals("Select to change it", HomeActivity.tmdbStatus(true, false));
+        assertEquals("Add one here or in FirePlayer, and both use it", HomeActivity.tmdbStatus(false, true));
+        assertEquals("Movies, TV Shows and featured titles need one", HomeActivity.tmdbStatus(false, false));
     }
 
     @Test public void homeTakesFirePlayersKeyAsItComesBack() throws Exception {
@@ -254,7 +254,8 @@ public class KeyShareTest {
         h.press(android.view.KeyEvent.KEYCODE_DPAD_CENTER);
         assertEquals(HomeActivity.Zone.SETTINGS, h.zone());
         assertEquals(HomeActivity.TMDB_ROW, h.panel.option(3).title);
-        assertEquals("Set, shared with FirePlayer: select to change it", h.panel.option(3).subtitle);
+        assertEquals("Shared with FirePlayer · select to change it", h.panel.option(3).subtitle);
+        assertEquals("Active", h.panel.option(3).status); assertTrue(h.panel.option(3).statusOn);
         assertTrue("featured titles can be used", h.panel.option(4).enabled);
     }
 }

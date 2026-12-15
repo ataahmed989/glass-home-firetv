@@ -2929,7 +2929,8 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", ""));
         options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, ""));
         // Movies, TV Shows and featured titles all need the key, so it comes before them
-        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this))));
+        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this)))
+                .status(tmdb ? "Active" : "Inactive", tmdb));
         options.add(SettingsPanel.Option.toggle("FEATURED TITLES", "Featured on streaming apps",
                 tmdb ? "" : "Needs a TMDB API key (above)",
                 tmdb, featuredTitles()));
@@ -3166,9 +3167,9 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
 
     /** The key's row: whether one is set, and, with FirePlayer installed, that it's the one key for both. */
     static String tmdbStatus(boolean set, boolean fireplayer) {
-        if (set) return fireplayer ? "Set, shared with FirePlayer: select to change it" : "Set: select to change it";
-        return fireplayer ? "Not set: add one here or in FirePlayer, and both use it"
-                : "Not set: Movies, TV Shows and featured titles need one";
+        if (set) return fireplayer ? "Shared with FirePlayer · select to change it" : "Select to change it";
+        return fireplayer ? "Add one here or in FirePlayer, and both use it"
+                : "Movies, TV Shows and featured titles need one";
     }
     /** Bumped as the key window opens or closes, so a check that comes back late finds it isn't wanted. */
     private int keyCheckGeneration;
