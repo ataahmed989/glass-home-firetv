@@ -134,12 +134,13 @@ public class WidgetsTest {
         assertEquals("from the apps below: the lower-left square", 2, h.weather.focusedSquare());
         assertEquals(WidgetPanel.Kind.GAME, h.weather.focusedKind());
         h.capture("widgets-glances.png");
+        // In the Smart Stack's order (Weather, Next Game, Date), the weather's second square just after it
         h.press(KEYCODE_DPAD_RIGHT);
-        assertEquals("sunrise and sunset", WidgetPanel.Kind.SUN, h.weather.focusedKind());
-        h.press(KEYCODE_DPAD_UP);
-        assertEquals(WidgetPanel.Kind.WEATHER, h.weather.focusedKind());
-        h.press(KEYCODE_DPAD_LEFT);
         assertEquals(WidgetPanel.Kind.DATE, h.weather.focusedKind());
+        h.press(KEYCODE_DPAD_UP);
+        assertEquals("sunrise and sunset", WidgetPanel.Kind.SUN, h.weather.focusedKind());
+        h.press(KEYCODE_DPAD_LEFT);
+        assertEquals(WidgetPanel.Kind.WEATHER, h.weather.focusedKind());
         h.press(KEYCODE_DPAD_LEFT);
         assertEquals("no hero action to the left", Zone.WEATHER, h.zone());
         h.press(KEYCODE_DPAD_UP);

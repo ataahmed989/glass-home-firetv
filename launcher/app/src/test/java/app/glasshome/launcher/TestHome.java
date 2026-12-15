@@ -247,12 +247,17 @@ final class TestHome {
 
     /** A clearly fake featured slide for layout and navigation tests (the real ones come from TMDB). */
     void injectFeaturedSlide(String appKey, String brandName) {
+        injectFeaturedSlide(appKey, brandName, new int[0], 0);
+    }
+
+    /** As above, with TMDB genre ids and a score, which the slide's info pods show. */
+    void injectFeaturedSlide(String appKey, String brandName, int[] genres, double vote) {
         Bitmap backdrop = Bitmap.createBitmap(1280, 720, Bitmap.Config.ARGB_8888);
         Paint p = new Paint();
         p.setShader(new LinearGradient(0, 0, 1280, 720, 0xFF3A5A78, 0xFF8A5A3A, Shader.TileMode.CLAMP));
         new Canvas(backdrop).drawRect(0, 0, 1280, 720, p);
         FeaturedTitles.Title title = new FeaturedTitles.Title("Test Title", "2026", "Series",
-                "Placeholder overview used only to check the featured layout in an automated test.", "/test.jpg");
+                "Placeholder overview used only to check the featured layout in an automated test.", "/test.jpg", genres, vote);
         HeroSlide slide = HeroSlide.featured(appKey, Brand.of(appKey, brandName), backdrop, title);
         activity.addFeaturedSlide(slide, activity.featuredGeneration());
     }

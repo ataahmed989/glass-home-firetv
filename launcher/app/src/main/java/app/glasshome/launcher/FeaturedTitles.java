@@ -33,13 +33,22 @@ final class FeaturedTitles {
 
     static final class Title {
         final String name, year, kind, overview, backdropPath;
+        /** TMDB's genre ids, and its score (0 to 10; 0 when it has none): the hero's pods. */
+        final int[] genres;
+        final double vote;
 
         Title(String name, String year, String kind, String overview, String backdropPath) {
+            this(name, year, kind, overview, backdropPath, new int[0], 0);
+        }
+
+        Title(String name, String year, String kind, String overview, String backdropPath, int[] genres, double vote) {
             this.name = name;
             this.year = year;
             this.kind = kind;
             this.overview = overview;
             this.backdropPath = backdropPath;
+            this.genres = genres;
+            this.vote = vote;
         }
 
         String meta() {
@@ -102,7 +111,10 @@ final class FeaturedTitles {
             if (backdrop.isEmpty() || backdrop.equals("null") || name.isEmpty()) continue;
             String date = r.optString(series ? "first_air_date" : "release_date", "");
             String year = date.length() >= 4 ? date.substring(0, 4) : "";
-            list.add(new Title(name, year, series ? "Series" : "Film", r.optString("overview", ""), backdrop));
+            JSONArray g = r.optJSONArray("genre_ids");
+            int[] genres = new int[g == null ? 0 : g.length()];
+            for (int k = 0; k < genres.length; k++) genres[k] = g.optInt(k);
+            list.add(new Title(name, year, series ? "Series" : "Film", r.optString("overview", ""), backdrop, genres, Tmdb.vote(r)));
         }
         return list;
     }

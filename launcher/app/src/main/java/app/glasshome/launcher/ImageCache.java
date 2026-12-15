@@ -119,7 +119,29 @@ final class ImageCache {
      */
     Bitmap get(String url, int width, boolean alpha, Runnable onLoaded) {
         if (url == null || url.isEmpty()) return null;
-        String key = url + "#" + width;
+        return get(url + "#" + width, url, width, alpha, onLoaded);
+    }
+
+    /** An image asked for again and again (a card's artwork, drawn on each frame it grows), its key made once. */
+    static final class Ref {
+        final String url, key;
+        final int width;
+        final boolean alpha;
+
+        Ref(String url, int width, boolean alpha) {
+            this.url = url == null || url.isEmpty() ? null : url;
+            this.width = width;
+            this.alpha = alpha;
+            key = this.url == null ? null : url + "#" + width;
+        }
+    }
+
+    /** As {@link #get(String, int, boolean, Runnable)}, for an image named once. */
+    Bitmap get(Ref ref, Runnable onLoaded) {
+        return ref == null || ref.url == null ? null : get(ref.key, ref.url, ref.width, ref.alpha, onLoaded);
+    }
+
+    private Bitmap get(String key, String url, int width, boolean alpha, Runnable onLoaded) {
         Bitmap hit = memory.get(key);
         if (hit != null) return hit;
         Load load = loads.get(key);

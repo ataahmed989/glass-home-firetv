@@ -27,12 +27,15 @@ import java.util.Locale;
 /**
  * The widgets beside the focused app's content, in the layout chosen in Home Screen settings:
  *
- * - Smart Stack: one card showing one widget at a time (the weather card, your next game or the
- *   date, with sunrise and sunset). It never turns by itself: with focus on it, Play/Pause (or
- *   Right, or fast-forward) scrolls to the next widget and rewind to the previous one, and it
- *   stays on the widget chosen, across restarts too.
- * - Glances: four small squares (date, weather, next game, sunrise and sunset), each
- *   focused in turn with the arrows.
+ * - Smart Stack: one card showing one widget at a time (the weather card, your next game, the
+ *   date with sunrise and sunset, and prayer times when turned on). It never turns by itself: with
+ *   focus on it, Play/Pause (or Right, or fast-forward) scrolls to the next widget and rewind to the
+ *   previous one, and it stays on the widget chosen, across restarts too.
+ * - Glances: four small squares, the first widgets in the same order, each focused in turn with the
+ *   arrows. The weather gives two (conditions, then sunrise and sunset) while there is room: with all
+ *   four widgets on, prayer times take the sun's square.
+ *
+ * Which widgets show, and their order, are chosen in Home Screen settings ({@link HomeSettings#stackPages}).
  *
  * It is one focus target that keeps its own position, moved by HomeActivity. It draws into its
  * own GPU layer, redrawn only when something on it changes; the view reaches {@link #PAD} past the
@@ -44,10 +47,14 @@ final class WidgetPanel extends View {
     static final String STACK = "stack", GLANCES = "glances";
     static final long STALE_MS = 90 * 60 * 1000L;
 
-    /** SUN (sunrise and sunset) is a Glance only: the Smart Stack's date card shows both already. */
-    enum Kind { WEATHER, GAME, SUN, DATE }
+    /**
+     * SUN (sunrise and sunset) is a Glance only: the Smart Stack's date card shows both already. The names are
+     * saved (the page on top, the pages' order), so they stay as they are.
+     */
+    enum Kind { WEATHER, GAME, SUN, DATE, PRAYER }
 
-    private static final Kind[] GLANCE_ORDER = {Kind.DATE, Kind.WEATHER, Kind.GAME, Kind.SUN};
+    /** The widgets chosen in Settings that can be pages, in order: each with what it is called there. */
+    static final Kind[] PAGES = {Kind.WEATHER, Kind.GAME, Kind.DATE, Kind.PRAYER};
 
     private static final long TURN_MS = 520;
     private static final int CARD_R = 40, SQUARE = 190, GAP = 25, SQUARE_R = 38;
@@ -81,7 +88,10 @@ final class WidgetPanel extends View {
     private Weather.Data weather;
     private boolean weatherFailed;
     private Sports.Game game;
+    private PrayerTimes prayer;
     private String layout = STACK;
+    /** The widgets turned on in Settings, in their order. */
+    private final List<Kind> order = new ArrayList<>();
 
     // Smart Stack: the widget chosen (null: the first), and the one it is scrolling away from
     private Kind chosen;
@@ -105,6 +115,8 @@ final class WidgetPanel extends View {
         } catch (IllegalArgumentException e) {
             chosen = null;
         }
+        readPages();
+        if (order.contains(Kind.PRAYER)) prayer = PrayerTimes.forHome(settings);
         setFocusable(true);
         setDefaultFocusHighlightEnabled(false);
         setContentDescription("Widgets");
@@ -178,13 +190,66 @@ final class WidgetPanel extends View {
         return game;
     }
 
-    /** The Smart Stack's pages: only widgets with something to show (weather and the date always do). */
+    /** The prayer times to show (the method or Asr changed in Settings), or null to show none. */
+    void setPrayer(PrayerTimes p) {
+        prayer = p;
+        invalidate();
+    }
+
+    /** The widgets turned on in Settings, and their order, read again (they were changed there). */
+    void pagesChanged() {
+        readPages();
+        prayer = order.contains(Kind.PRAYER) ? PrayerTimes.forHome(settings) : null;
+        if (GLANCES.equals(layout)) square = Math.max(0, Math.min(square, glances().size() - 1));
+        fromKind = null;
+        turn = 1f;
+        invalidate();
+    }
+
+    private void readPages() {
+        order.clear();
+        for (String name : settings.stackPages()) {
+            if (name.startsWith("-")) continue;
+            try {
+                Kind k = Kind.valueOf(name);
+                if (k != Kind.SUN && !order.contains(k)) order.add(k);
+            } catch (IllegalArgumentException ignored) {
+                // a widget from a newer Glass Home: left out here
+            }
+        }
+        if (order.isEmpty()) order.add(Kind.DATE);
+    }
+
+    /** The widgets turned on, in order (tests). */
+    List<Kind> order() {
+        return new ArrayList<>(order);
+    }
+
+    /** The Smart Stack's pages: the widgets turned on that have something to show (all but a game always do). */
     private List<Kind> pages() {
         List<Kind> list = new ArrayList<>();
-        list.add(Kind.WEATHER);
-        if (game != null) list.add(Kind.GAME);
-        list.add(Kind.DATE);
+        for (Kind k : order) {
+            if (k == Kind.GAME && game == null) continue;
+            if (k == Kind.PRAYER && prayer == null) continue;
+            list.add(k);
+        }
+        if (list.isEmpty()) list.add(Kind.DATE);
         return list;
+    }
+
+    /**
+     * The Glances' squares, at most four: the widgets turned on in order, the weather's second square (sunrise and
+     * sunset) just after it while there is room.
+     */
+    List<Kind> glances() {
+        List<Kind> list = new ArrayList<>(order);
+        if (list.size() < 4 && list.contains(Kind.WEATHER)) list.add(list.indexOf(Kind.WEATHER) + 1, Kind.SUN);
+        return list.size() > 4 ? new ArrayList<>(list.subList(0, 4)) : list;
+    }
+
+    /** The Smart Stack's pages now (tests). */
+    List<Kind> stackPages() {
+        return pages();
     }
 
     /** The chosen widget while it has something to show (a game, say); otherwise the first, until it does again. */
@@ -195,7 +260,9 @@ final class WidgetPanel extends View {
 
     /** The widget that Select acts on. */
     Kind focusedKind() {
-        return GLANCES.equals(layout) ? GLANCE_ORDER[square] : currentKind();
+        if (!GLANCES.equals(layout)) return currentKind();
+        List<Kind> g = glances();
+        return g.get(Math.max(0, Math.min(square, g.size() - 1)));
     }
 
     // ---- Focus inside the panel ------------------------------------------------------------
@@ -203,19 +270,20 @@ final class WidgetPanel extends View {
     /** Where focus lands when it arrives from {@code direction} (e.g. FOCUS_UP: from the apps below). */
     void enter(int direction) {
         if (!GLANCES.equals(layout)) return;
-        if (direction == View.FOCUS_UP) setSquare(2);
-        else if (direction == View.FOCUS_DOWN) setSquare(1);
+        int n = glances().size();
+        if (direction == View.FOCUS_UP) setSquare(Math.min(2, n - 1));
+        else if (direction == View.FOCUS_DOWN) setSquare(Math.min(1, n - 1));
         else if (direction == View.FOCUS_RIGHT) setSquare(0);
     }
 
     /** Moves inside the panel; false when the move leaves it (the caller then moves focus on). */
     boolean move(int direction) {
         if (GLANCES.equals(layout)) {
-            int col = square % 2, row = square / 2;
+            int col = square % 2, row = square / 2, n = glances().size();
             if (direction == View.FOCUS_LEFT && col == 1) setSquare(square - 1);
-            else if (direction == View.FOCUS_RIGHT && col == 0) setSquare(square + 1);
+            else if (direction == View.FOCUS_RIGHT && col == 0 && square + 1 < n) setSquare(square + 1);
             else if (direction == View.FOCUS_UP && row == 1) setSquare(square - 2);
-            else if (direction == View.FOCUS_DOWN && row == 0) setSquare(square + 2);
+            else if (direction == View.FOCUS_DOWN && row == 0 && square + 2 < n) setSquare(square + 2);
             else return direction == View.FOCUS_RIGHT;   // the right edge of the screen: stay
             return true;
         }
@@ -359,6 +427,9 @@ final class WidgetPanel extends View {
             case GAME:
                 drawGameLarge(c, w, h);
                 break;
+            case PRAYER:
+                drawPrayerLarge(c, w, h);
+                break;
             default:
                 drawDateLarge(c, w, h);
                 break;
@@ -378,12 +449,13 @@ final class WidgetPanel extends View {
 
     private void drawGlances(Canvas c) {
         float s = Ui.px(SQUARE), g = Ui.px(GAP);
+        List<Kind> kinds = glances();
         // Unfocused squares first, the focused one last so it can grow over its neighbours
-        for (int i = 0; i < 4; i++) if (!(isFocused() && i == square)) drawSquare(c, i, s, g, 0f);
-        if (isFocused() && square >= 0) drawSquare(c, square, s, g, squareT);
+        for (int i = 0; i < kinds.size(); i++) if (!(isFocused() && i == square)) drawSquare(c, i, kinds.get(i), s, g, 0f);
+        if (isFocused() && square >= 0 && square < kinds.size()) drawSquare(c, square, kinds.get(square), s, g, squareT);
     }
 
-    private void drawSquare(Canvas c, int i, float s, float g, float focus) {
+    private void drawSquare(Canvas c, int i, Kind kind, float s, float g, float focus) {
         float x = (i % 2) * (s + g), y = (i / 2) * (s + g);
         c.save();
         float scale = 1f + 0.06f * focus;
@@ -396,7 +468,6 @@ final class WidgetPanel extends View {
             c.drawRoundRect(r, radius, radius, shadow);
             shadow.clearShadowLayer();
         }
-        Kind kind = GLANCE_ORDER[i];
         glass.draw(c, r, radius, getLeft() + pad + x, getTop() + pad + y, 0f, tintFor(kind, s, s));
         switch (kind) {
             case WEATHER:
@@ -407,6 +478,9 @@ final class WidgetPanel extends View {
                 break;
             case SUN:
                 drawSunSmall(c, s);
+                break;
+            case PRAYER:
+                drawPrayerSmall(c, s);
                 break;
             default:
                 drawDateSmall(c, s);
@@ -438,6 +512,8 @@ final class WidgetPanel extends View {
 
     private int[] tintOf(Kind kind) {
         if (kind == Kind.WEATHER && weather != null) return tintColors(weather);
+        // Prayer times: a deep evening teal
+        if (kind == Kind.PRAYER) return new int[] {0x52175C5A, 0x8C0B2F3D};
         return new int[] {0x00000000, 0x00000000};
     }
 
@@ -706,6 +782,113 @@ final class WidgetPanel extends View {
         float sc = size / Math.max(b.getWidth(), b.getHeight());
         box.set(cx - b.getWidth() * sc / 2f, cy - b.getHeight() * sc / 2f, cx + b.getWidth() * sc / 2f, cy + b.getHeight() * sc / 2f);
         c.drawBitmap(b, null, box, art);
+    }
+
+    // ---- Prayer times ------------------------------------------------------------------------
+
+    private static final int PRAYER_ACCENT = 0xFF8FE3CF;
+
+    /** The next prayer large, with the day's six times under it and the Islamic date. */
+    private void drawPrayerLarge(Canvas c, int w, int h) {
+        if (prayer == null) return;
+        long now = Clock.now();
+        PrayerTimes.Next next = prayer.next(now);
+        java.time.ZoneId zone = prayer.zone();
+        float cx = w / 2f;
+        drawCrescent(c, cx, Ui.px(40), Ui.px(13), PRAYER_ACCENT);
+        caps(700, 15, PRAYER_ACCENT, Paint.Align.CENTER);
+        c.drawText("NEXT PRAYER", cx, Ui.px(84), t);
+        text(300, 60, 0xFFFFFFFF, Paint.Align.CENTER);
+        t.setLetterSpacing(-0.01f);
+        c.drawText(next.name(), cx, Ui.px(146), t);
+        text(600, 26, 0xFFFFFFFF, Paint.Align.CENTER);
+        c.drawText(next.day.time(next.index, zone), cx, Ui.px(184), t);
+        text(400, 18, 0xB3FFFFFF, Paint.Align.CENTER);
+        c.drawText(PrayerTimes.until(now, next.at), cx, Ui.px(211), t);
+
+        // Today's times (tomorrow's once Isha has passed), the next one lit
+        float inset = Ui.px(15);
+        box.set(inset, Ui.px(230), w - inset, Ui.px(420));
+        c.drawRoundRect(box, Ui.px(16), Ui.px(16), panelFill);
+        c.drawRoundRect(box, Ui.px(16), Ui.px(16), rim);
+        float rowH = box.height() / PrayerTimes.NAMES.length, x0 = box.left + Ui.px(22), x1 = box.right - Ui.px(22);
+        for (int i = 0; i < PrayerTimes.NAMES.length; i++) {
+            float top = box.top + rowH * i, base = top + rowH / 2f + Ui.px(7);
+            boolean isNext = i == next.index;
+            boolean past = !isNext && next.day.at[i] < now;
+            if (isNext) {
+                r.set(box.left + Ui.px(6), top + Ui.px(3), box.right - Ui.px(6), top + rowH - Ui.px(3));
+                fill.setColor(0x2EFFFFFF);
+                c.drawRoundRect(r, Ui.px(11), Ui.px(11), fill);
+            }
+            int color = isNext ? 0xFFFFFFFF : past ? 0x73FFFFFF : 0xD9FFFFFF;
+            text(isNext ? 600 : 500, 19, color, Paint.Align.LEFT);
+            c.drawText(PrayerTimes.NAMES[i], x0, base, t);
+            text(isNext ? 600 : 400, 19, color, Paint.Align.RIGHT);
+            c.drawText(next.day.time(i, zone), x1, base, t);
+        }
+        String hijri = hijriFor(now, zone);
+        String method = PrayerTimes.Method.of(settings.prayerMethod()).label + (settings.prayerHanafi() ? " · Hanafi" : "");
+        text(400, 13, 0x8CFFFFFF, Paint.Align.CENTER);
+        draw(c, (hijri.isEmpty() ? "" : hijri + "  ·  ") + method, cx, Ui.px(448), w - Ui.px(40));   // centred
+    }
+
+    /** The next prayer: its name, time and how long until it. */
+    private void drawPrayerSmall(Canvas c, float s) {
+        float left = Ui.px(18);
+        caps(700, 12, PRAYER_ACCENT, Paint.Align.LEFT);
+        c.drawText("PRAYER", left, Ui.px(32), t);
+        drawCrescent(c, s - Ui.px(30), Ui.px(27), Ui.px(9), PRAYER_ACCENT);
+        if (prayer == null) return;
+        long now = Clock.now();
+        PrayerTimes.Next next = prayer.next(now);
+        text(500, 32, 0xFFFFFFFF, Paint.Align.LEFT);
+        draw(c, next.name(), left, Ui.px(84), s - 2 * left);
+        text(600, 22, 0xFFFFFFFF, Paint.Align.LEFT);
+        c.drawText(next.day.time(next.index, prayer.zone()), left, Ui.px(118), t);
+        text(400, 15, 0xA6FFFFFF, Paint.Align.LEFT);
+        c.drawText(PrayerTimes.until(now, next.at), left, Ui.px(144), t);
+        // And the one after it, small
+        int after = next.index + 1 == PrayerTimes.SUNRISE ? PrayerTimes.DHUHR : next.index + 1;
+        if (after < PrayerTimes.NAMES.length) {
+            text(400, 13, 0x80FFFFFF, Paint.Align.LEFT);
+            c.drawText(PrayerTimes.NAMES[after] + "  " + next.day.time(after, prayer.zone()), left, Ui.px(170), t);
+        }
+    }
+
+    // The Islamic date, worked out again only when the minute changes
+    private long hijriMinute = Long.MIN_VALUE;
+    private String hijriText = "";
+
+    private String hijriFor(long now, java.time.ZoneId zone) {
+        long minute = Math.floorDiv(now, 60_000L);
+        if (minute != hijriMinute) {
+            hijriMinute = minute;
+            hijriText = PrayerTimes.hijri(now, zone);
+        }
+        return hijriText;
+    }
+
+    /** Crescents by size, made once and drawn where they're wanted. */
+    private final android.util.SparseArray<Path> crescents = new android.util.SparseArray<>(2);
+
+    /** A crescent moon: a disc with a smaller one taken out of its side. */
+    private void drawCrescent(Canvas c, float cx, float cy, float radius, int color) {
+        int key = Math.round(radius * 4);
+        Path moon = crescents.get(key);
+        if (moon == null) {
+            moon = new Path();
+            moon.addCircle(0, 0, radius, Path.Direction.CW);
+            Path bite = new Path();
+            bite.addCircle(radius * 0.45f, -radius * 0.3f, radius * 0.82f, Path.Direction.CW);
+            moon.op(bite, Path.Op.DIFFERENCE);
+            crescents.put(key, moon);
+        }
+        fill.setColor(color);
+        c.save();
+        c.translate(cx, cy);
+        c.drawPath(moon, fill);
+        c.restore();
     }
 
     // ---- Date and sunset --------------------------------------------------------------------

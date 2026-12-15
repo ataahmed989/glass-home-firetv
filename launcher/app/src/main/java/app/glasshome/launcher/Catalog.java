@@ -104,6 +104,7 @@ final class Catalog {
         f.label = first != null ? (detail ? (t.series ? "Series" : "Movie") : "Popular on " + name(first)) : (t.series ? "Series" : "Movie");
         f.title = t.name;
         f.meta = t.meta();
+        f.pods.addAll(HeroLook.pods(t));
         f.body = t.overview;
         f.imageUrl = t.backdropUrl("w1280");
         f.logoUrl = t.logo == null ? null : Tmdb.IMG + "w500" + t.logo;

@@ -6,7 +6,6 @@ import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
-import android.graphics.ColorMatrixColorFilter;
 import android.graphics.ComposeShader;
 import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
@@ -55,6 +54,8 @@ final class FeaturePainter {
     private final Paint[] fading = {label, title, meta, body, factLabel, factValue, note, button, score, teamName,
             teamRecord, status, fill, rim, logoShadow, image};
     private float fade = 1f;
+    /** The hero's info pods, story and pill buttons, as FirePlayer draws them (see {@link #drawHero}). */
+    final HeroLook look;
     private StaticLayout bodyLayout;
     private String bodyText;
     private int bodyWidth, bodyLines;
@@ -85,6 +86,7 @@ final class FeaturePainter {
         status.setTextAlign(Paint.Align.CENTER);
         rim.setStyle(Paint.Style.STROKE);
         rim.setStrokeWidth(Math.max(1.5f, Ui.px(1.5f)));
+        look = new HeroLook(c);
     }
 
     /**
@@ -93,13 +95,11 @@ final class FeaturePainter {
      * as a group would mean an offscreen layer.
      */
     void setFade(float alpha) {
+        look.setFade(alpha);
         if (alpha == fade) return;
         fade = alpha;
-        ColorFilter filter = alpha >= 1f ? null : new ColorMatrixColorFilter(new float[] {
-                1, 0, 0, 0, 0,
-                0, 1, 0, 0, 0,
-                0, 0, 1, 0, 0,
-                0, 0, 0, alpha, 0});
+        // One filter per step, made once: a hero fading in no longer makes one on every frame
+        ColorFilter filter = HeroLook.fadeFilter(alpha);
         for (Paint p : fading) p.setColorFilter(filter);
     }
 
@@ -331,6 +331,97 @@ final class FeaturePainter {
         float lw = logo.getWidth() * s, lh = logo.getHeight() * s;
         rect.set(cx - lw / 2f, cy - lh / 2f, cx + lw / 2f, cy + lh / 2f);
         c.drawBitmap(logo, null, rect, logoShadow);
+    }
+
+    // ---- Hero -------------------------------------------------------------------------------
+
+    /**
+     * A browse page's hero as FirePlayer's banner lays it out (VodHeader), from {@code bottom} (the bottom of the
+     * buttons) upwards: the pill buttons, two lines of story over them, the row of info pods over that, and on top the
+     * title's logo, or its name. {@code focus}: how far each button is towards its focused look, or null for none.
+     */
+    void drawHero(Canvas c, float left, float bottom, PageModel.Feature f, Bitmap logo, HeroLook.PillFocus focus, float textWidth) {
+        float y = bottom;
+        if (!f.actions.isEmpty()) {
+            look.drawActions(c, left, bottom, f.actions, focus);
+            y -= Ui.px(HeroLook.PILL_H + HeroLook.BUTTONS_GAP);
+        }
+        StaticLayout story = look.story(f.body, Math.round(textWidth));
+        if (story != null) {
+            y -= story.getHeight();
+            c.save();
+            c.translate(left, y);
+            story.draw(c);
+            c.restore();
+            y -= Ui.px(HeroLook.STORY_GAP);
+        }
+        if (!f.pods.isEmpty()) {
+            y -= Ui.px(HeroLook.POD_H);
+            look.drawPods(c, f.pods, left, y, textWidth);
+            y -= Ui.px(HeroLook.TITLE_GAP);
+        } else if (!f.meta.isEmpty()) {
+            // Nothing to make pods of: the meta line as it was
+            Paint.FontMetrics m = heroMetrics;
+            meta.getFontMetrics(m);
+            c.drawText(fitted(f.meta, meta, textWidth), left, y - m.descent, meta);
+            y -= m.descent - m.ascent + Ui.px(HeroLook.TITLE_GAP);
+        }
+        if (logo != null) {
+            float maxW = Ui.px(600), maxH = Ui.px(190);
+            float s = Math.min(maxW / logo.getWidth(), maxH / logo.getHeight());
+            float lw = logo.getWidth() * s, lh = logo.getHeight() * s;
+            rect.set(left, y - lh, left + lw, y);
+            c.drawBitmap(logo, null, rect, image);
+        } else {
+            // Long titles step down in size before anything is cut; a game's must clear the team logos
+            float limit = f.game != null ? textWidth : Ui.px(1100);
+            String text = heroTitle(f.title, limit);
+            title.setTextSize(heroTitleSize);
+            title.getFontMetrics(heroMetrics);
+            c.drawText(text, left, y - heroMetrics.descent, title);
+            title.setTextSize(Ui.px(72));
+        }
+    }
+
+    private final Paint.FontMetrics heroMetrics = new Paint.FontMetrics();
+
+    // The heroes' titles fitted to their room, worked out once per title rather than on every frame of a fade or a
+    // scroll: the last two, as a hero changing draws two at once
+    private final String[] heroTitleOf = new String[2], heroTitleText = new String[2];
+    private final float[] heroTitleLimit = new float[2], heroTitleSizes = new float[2];
+    private int heroTitleNext;
+    private float heroTitleSize;
+
+    private String heroTitle(String name, float limit) {
+        for (int i = 0; i < heroTitleOf.length; i++) {
+            if (name.equals(heroTitleOf[i]) && limit == heroTitleLimit[i]) {
+                heroTitleSize = heroTitleSizes[i];
+                return heroTitleText[i];
+            }
+        }
+        title.setTextSize(Ui.px(72));
+        float tw = title.measureText(name);
+        if (tw > limit) title.setTextSize(Math.max(Ui.px(50), Ui.px(72) * limit / tw));
+        int i = heroTitleNext;
+        heroTitleNext = (i + 1) % heroTitleOf.length;
+        heroTitleOf[i] = name;
+        heroTitleLimit[i] = limit;
+        heroTitleSizes[i] = heroTitleSize = title.getTextSize();
+        heroTitleText[i] = TextUtils.ellipsize(name, title, limit, TextUtils.TruncateAt.END).toString();
+        title.setTextSize(Ui.px(72));
+        return heroTitleText[i];
+    }
+
+    private String fittedOf, fittedText;
+    private float fittedWidth;
+
+    private String fitted(String text, TextPaint p, float width) {
+        if (!text.equals(fittedOf) || width != fittedWidth) {
+            fittedOf = text;
+            fittedWidth = width;
+            fittedText = TextUtils.ellipsize(text, p, width, TextUtils.TruncateAt.END).toString();
+        }
+        return fittedText;
     }
 
     // ---- Text block -------------------------------------------------------------------------

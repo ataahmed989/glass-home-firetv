@@ -100,7 +100,56 @@ final class HomeSettings {
     }
 
     void setStackWidget(String kind) {
-        prefs.edit().putString("stack_widget", kind).apply();
+        // At once (not later): the stack opens on it next time, even if Glass Home is closed right after
+        prefs.edit().putString("stack_widget", kind).commit();
+    }
+
+    /**
+     * The Smart Stack's pages in their order, each {@link WidgetPanel.Kind} name, "-" before one turned off (Home
+     * Screen settings, Smart Stack). Weather, your next game and the date are on; prayer times are off until turned on.
+     */
+    List<String> stackPages() {
+        String s = prefs.getString("stack_pages", "");
+        return s.isEmpty() ? new ArrayList<>(DEFAULT_STACK_PAGES) : new ArrayList<>(Arrays.asList(s.split(",")));
+    }
+
+    void setStackPages(List<String> pages) {
+        prefs.edit().putString("stack_pages", String.join(",", pages)).apply();
+    }
+
+    static final List<String> DEFAULT_STACK_PAGES = java.util.Collections.unmodifiableList(
+            Arrays.asList("WEATHER", "GAME", "DATE", "-PRAYER"));
+
+    /** How the prayer times are reckoned ({@link PrayerTimes.Method} name); null: ISNA. */
+    String prayerMethod() {
+        return prefs.getString("prayer_method", null);
+    }
+
+    void setPrayerMethod(String method) {
+        prefs.edit().putString("prayer_method", method).apply();
+    }
+
+    /** Asr by the Hanafi reckoning (a shadow twice its height) rather than the standard one. */
+    boolean prayerHanafi() {
+        return prefs.getBoolean("prayer_hanafi", false);
+    }
+
+    void setPrayerHanafi(boolean on) {
+        prefs.edit().putBoolean("prayer_hanafi", on).apply();
+    }
+
+    /**
+     * The teams followed, as "league:ABBR" (see {@link Sports}), chosen in Home Screen settings, Sports Teams; null until
+     * then (apps.json's, or Glass Home's own, are used).
+     */
+    List<String> followedTeams() {
+        if (!prefs.contains("teams")) return null;
+        String s = prefs.getString("teams", "");
+        return s.isEmpty() ? new ArrayList<>() : new ArrayList<>(Arrays.asList(s.split(",")));
+    }
+
+    void setFollowedTeams(List<String> teams) {
+        prefs.edit().putString("teams", String.join(",", teams)).apply();
     }
 
     /** Whether the remote's Home button brings up Glass Home (on) or leaves Amazon's home screen (off). */

@@ -25,6 +25,10 @@ import java.util.List;
  * <p>It moves as FirePlayer's lists do: the white highlight glides to the next row and the list
  * glides to keep it in the middle, both critically damped and keeping their speed when the next
  * press comes mid-way. A press past either end goes round to the other; a held key stops there.
+ * Rows carry FirePlayer's line icons and its blue switches; headings their own small blue icon.
+ *
+ * <p>Rows that can be put in order (the Smart Stack's widgets) move while Select is held on one:
+ * Up and Down then carry it past its neighbours, and Select (or Back) puts it down.
  */
 final class SettingsPanel extends View {
     static final class Option {
@@ -34,6 +38,10 @@ final class SettingsPanel extends View {
         final Bitmap thumb;
         final boolean enabled;
         boolean checked;
+        /** A line icon (drawable) beside the title; 0 for none. */
+        int icon;
+        /** Rows with a key can be put in order among the rows of their section (hold Select). */
+        String key;
 
         private Option(boolean toggle, String section, String title, String subtitle, String value, Bitmap thumb,
                        boolean enabled, boolean checked) {
@@ -68,10 +76,29 @@ final class SettingsPanel extends View {
         static Option choice(String section, String title, String subtitle, String value, Bitmap thumb, boolean chosen) {
             return new Option(false, section, title, subtitle, value, thumb, true, chosen);
         }
+
+        Option icon(int drawable) {
+            icon = drawable;
+            return this;
+        }
+
+        /** It can be moved among its section's rows (that have keys); {@code id} says which it is. */
+        Option movable(String id) {
+            key = id;
+            return this;
+        }
+
+        boolean movable() {
+            return key != null;
+        }
     }
 
     interface Listener {
         void onChosen(Option option);
+
+        /** A row was moved: its section's movable rows, in their new order. */
+        default void onMoved(Option moved, List<Option> order) {
+        }
     }
 
     private final Glass glass;
@@ -87,6 +114,11 @@ final class SettingsPanel extends View {
     private final List<Option> options = new ArrayList<>();
     private Listener listener;
     private int focused;
+    /** The row being moved (Select held on it), or -1. */
+    private int moving = -1;
+    private final android.util.SparseArray<android.graphics.drawable.Drawable> icons = new android.util.SparseArray<>();
+    private final Paint knob = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     // Where each row sits in the list (from its top, before scrolling), worked out when the rows change
     private float[] rowY = new float[0], rowHs = new float[0];
     private boolean[] headed = new boolean[0];
@@ -111,6 +143,7 @@ final class SettingsPanel extends View {
         mark.setStrokeJoin(Paint.Join.ROUND);
         thumbRim.setStyle(Paint.Style.STROKE);
         thumbRim.setStrokeWidth(Math.max(1f, Ui.px(1.5f)));
+        ring.setStyle(Paint.Style.STROKE);
         heading = text(context, 600, 34, 0xFFFFFFFF);
         section = text(context, 600, 15, 0xA6FFFFFF);
         section.setLetterSpacing(0.14f);
@@ -132,6 +165,7 @@ final class SettingsPanel extends View {
 
     /** Rebuilds the list and puts focus on {@code start} (or the nearest available row below it), there at once. */
     void setOptions(List<Option> list, int start) {
+        moving = -1;
         options.clear();
         options.addAll(list);
         layoutRows();
@@ -208,6 +242,51 @@ final class SettingsPanel extends View {
         // Round to the other end, the highlight is there at once and the list glides back to it
         retarget(false, wrapped);
         return true;
+    }
+
+    // ---- Putting rows in order ----------------------------------------------------------------
+
+    /** Select held on a row that can move: it lifts, and Up and Down now carry it. Whether it did. */
+    boolean startMove() {
+        if (focused < 0 || focused >= options.size() || !options.get(focused).movable()) return false;
+        moving = focused;
+        invalidate();
+        return true;
+    }
+
+    boolean isMoving() {
+        return moving >= 0;
+    }
+
+    /**
+     * The lifted row past its neighbour ({@code delta} -1 up, 1 down), within its section's movable rows; it stops at
+     * either end. Whether it moved.
+     */
+    boolean moveRow(int delta) {
+        if (moving < 0) return false;
+        int to = moving + delta;
+        if (to < 0 || to >= options.size()) return false;
+        Option o = options.get(moving), other = options.get(to);
+        if (!other.movable() || !other.section.equals(o.section)) return false;
+        options.set(to, o);
+        options.set(moving, other);
+        moving = to;
+        focused = to;
+        layoutRows();
+        retarget(false, false);
+        if (listener != null) {
+            List<Option> order = new ArrayList<>();
+            for (Option x : options) if (x.movable() && x.section.equals(o.section)) order.add(x);
+            listener.onMoved(o, order);
+        }
+        return true;
+    }
+
+    /** The lifted row put down where it is. */
+    void drop() {
+        if (moving < 0) return;
+        moving = -1;
+        invalidate();
     }
 
     /** The highlight's top within the list now, and where it is going (tests). */
@@ -345,6 +424,10 @@ final class SettingsPanel extends View {
     }
 
     void choose() {
+        if (moving >= 0) {
+            drop();
+            return;
+        }
         if (focused < 0 || focused >= options.size() || !options.get(focused).enabled) return;
         Option o = options.get(focused);
         if (o.toggle) {
@@ -387,7 +470,24 @@ final class SettingsPanel extends View {
             float y = listTop + rowY[i] - scrolled;
             float rowH = rowHs[i];
             if (headed[i]) {
-                c.drawText(groupOf(o.section), left + pad, y - sectionH + Ui.px(32), section);
+                String group = groupOf(o.section);
+                float base = y - sectionH + Ui.px(32), labelX = left + pad;
+                int hi = groupIcon(group);
+                if (hi != 0) {
+                    // FirePlayer's headings: a small blue icon before the words
+                    drawIcon(c, hi, labelX + Ui.px(11), base - Ui.px(6), Ui.px(22), 0xFF9CC3FF);
+                    labelX += Ui.px(32);
+                }
+                section.setColor(0xA6FFFFFF);
+                section.setTextAlign(Paint.Align.LEFT);
+                c.drawText(group, labelX, base, section);
+                String hint = groupHint(group);
+                if (hint != null) {
+                    section.setColor(0x66FFFFFF);
+                    section.setTextAlign(Paint.Align.RIGHT);
+                    c.drawText(hint, right - pad, base, section);
+                    section.setTextAlign(Paint.Align.LEFT);
+                }
             }
             if (y > listBottom || y + rowH < listTop) continue;
             // How much of the row the highlight covers: its ink turns dark as the highlight arrives
@@ -398,24 +498,33 @@ final class SettingsPanel extends View {
             title.setColor(ink);
             subtitle.setColor(mix(o.enabled ? 0xA6FFFFFF : 0x4DFFFFFF, 0xB3111317, lit));
             float textLeft = left + pad + Ui.px(44);
-            float textRight = right - pad - (o.toggle ? Ui.px(76) : o.thumb != null ? Ui.px(124) : 0);
+            float textRight = right - pad - (o.toggle || i == moving ? Ui.px(84) : o.thumb != null ? Ui.px(124) : 0);
             float midY = y + (rowH - Ui.px(8)) / 2f;
             if (hasSubtitle(o)) {
                 c.drawText(TextUtils.ellipsize(o.title, title, textRight - textLeft, TextUtils.TruncateAt.END).toString(),
                         textLeft, y + Ui.px(31), title);
-                c.drawText(TextUtils.ellipsize(o.subtitle, subtitle, textRight - textLeft, TextUtils.TruncateAt.END).toString(),
+                String under = i == moving ? "Up or Down to move it · Select to put it down" : o.subtitle;
+                c.drawText(TextUtils.ellipsize(under, subtitle, textRight - textLeft, TextUtils.TruncateAt.END).toString(),
                         textLeft, y + Ui.px(56), subtitle);
             } else {
                 Paint.FontMetrics fm = title.getFontMetrics();
                 c.drawText(TextUtils.ellipsize(o.title, title, textRight - textLeft, TextUtils.TruncateAt.END).toString(),
                         textLeft, midY - (fm.ascent + fm.descent) / 2f, title);
             }
-            if (o.toggle) {
-                drawSwitch(c, right - pad - Ui.px(60), midY, o.checked, o.enabled, f);
+            if (i == moving) {
+                // Lifted: FirePlayer's sky rim round the highlight, and arrows where it can go
+                rect.set(left + Ui.px(16), y, right - Ui.px(16), y + rowH - Ui.px(8));
+                ring.setStrokeWidth(Ui.px(4));
+                ring.setColor(0xFF86B8EC);
+                c.drawRoundRect(rect, Ui.px(18), Ui.px(18), ring);
+                drawArrows(c, right - pad - Ui.px(18), midY, ink, canMove(i, -1), canMove(i, 1));
+            } else if (o.toggle) {
+                drawSwitch(c, right - pad - Ui.px(68), midY, o.checked, o.enabled, f);
             } else {
-                if (o.checked) drawCheck(c, left + pad + Ui.px(14), midY, ink);
                 if (o.thumb != null) drawThumb(c, o.thumb, right - pad - Ui.px(112), midY - Ui.px(32), Ui.px(112), Ui.px(63), f);
             }
+            if (o.checked && !o.toggle && !o.action) drawCheck(c, left + pad + Ui.px(14), midY, ink);
+            else if (o.icon != 0) drawIcon(c, o.icon, left + pad + Ui.px(14), midY, Ui.px(30), o.enabled ? ink : mix(0x66FFFFFF, 0x66111317, lit));
         }
         // Where more of the list lies beyond an edge, the rows fade out into it instead of being cut (the fade
         // comes in as the list scrolls away from the edge)
@@ -470,9 +579,46 @@ final class SettingsPanel extends View {
                 return "APPS";
             case "FIREPLAYER PROFILE":
                 return "FIREPLAYER";
+            case "STACK PAGES":
+                return "SMART STACK";
             default:
                 return section;
         }
+    }
+
+    /** The small blue icon before each heading, as FirePlayer's settings windows have. */
+    static int groupIcon(String group) {
+        switch (group) {
+            case "GLASS HOME":
+                return R.drawable.ic_head_app;
+            case "TMDB":
+                return R.drawable.ic_key;
+            case "BACKGROUND":
+                return R.drawable.ic_head_banner;
+            case "WIDGETS":
+                return R.drawable.ic_glances;
+            case "SMART STACK":
+                return R.drawable.ic_sources;
+            case "PRAYER TIMES":
+                return R.drawable.ic_head_moon;
+            case "SPORTS":
+                return R.drawable.ic_trophy;
+            case "SOURCES":
+                return R.drawable.ic_head_list;
+            case "REMOTE & CONTROL CENTER":
+                return R.drawable.ic_head_remote;
+            case "FIREPLAYER":
+                return R.drawable.ic_head_profiles;
+            case "APPS":
+                return R.drawable.ic_head_tv;
+            default:
+                return 0;
+        }
+    }
+
+    /** Words at the right of a heading, saying what its rows can do. */
+    static String groupHint(String group) {
+        return "SMART STACK".equals(group) ? "HOLD SELECT TO MOVE" : null;
     }
 
     private static boolean hasSubtitle(Option o) {
@@ -494,17 +640,84 @@ final class SettingsPanel extends View {
         c.drawLine(cx - Ui.px(2), cy + Ui.px(8), cx + Ui.px(11), cy - Ui.px(9), mark);
     }
 
+    // The switch's gradients, made once at its own origin and drawn where each switch is (not made again every frame)
+    private LinearGradient onTrack;
+    private android.graphics.RadialGradient knobOn, knobOff;
+
+    /**
+     * FirePlayer's switch: a blue track (its accent, lit from the top) with a soft blue glow when on; a faint glass one
+     * when off (darker on the white highlight); a white knob with a small shadow at the end it is set to.
+     */
     private void drawSwitch(Canvas c, float left, float cy, boolean on, boolean enabled, boolean focused) {
-        float w = Ui.px(60), h = Ui.px(34);
-        rect.set(left, cy - h / 2f, left + w, cy + h / 2f);
-        int onColor = 0xFF34C759, offColor = focused ? 0x33111317 : 0x40FFFFFF;
-        track.setColor(on ? onColor : offColor);
-        if (!enabled) track.setAlpha(90);
-        c.drawRoundRect(rect, h / 2f, h / 2f, track);
-        track.setColor(0xFFFFFFFF);
-        if (!enabled) track.setAlpha(140);
-        float knob = h / 2f - Ui.px(3);
-        c.drawCircle(on ? rect.right - h / 2f : rect.left + h / 2f, cy, knob, track);
+        float w = Ui.px(68), h = Ui.px(40), radius = h / 2f, d = h - Ui.px(8);
+        float kx = on ? w - Ui.px(4) - d / 2f : Ui.px(4) + d / 2f, ky = h / 2f;
+        if (onTrack == null) {
+            onTrack = new LinearGradient(0, 0, 0, h, new int[] {0xFF5C9DFF, 0xFF3D8BFF, 0xFF2F78EE},
+                    new float[] {0f, 0.5f, 1f}, Shader.TileMode.CLAMP);
+            float onX = w - Ui.px(4) - d / 2f, offX = Ui.px(4) + d / 2f;
+            knobOn = new android.graphics.RadialGradient(onX - d * 0.15f, ky - d * 0.2f, d * 0.7f, 0xFFFFFFFF, 0xFFE8EEFC,
+                    Shader.TileMode.CLAMP);
+            knobOff = new android.graphics.RadialGradient(offX - d * 0.15f, ky - d * 0.2f, d * 0.7f, 0xFFFFFFFF, 0xFFE8EEFC,
+                    Shader.TileMode.CLAMP);
+        }
+        int save = c.save();
+        c.translate(left, cy - h / 2f);
+        rect.set(0, 0, w, h);
+        int dim = enabled ? 255 : 90;
+        track.setShader(null);
+        if (on) {
+            track.setShadowLayer(Ui.px(6), 0, 0, enabled ? 0x803D8BFF : 0x203D8BFF);
+            track.setShader(onTrack);
+            track.setAlpha(dim);
+            c.drawRoundRect(rect, radius, radius, track);
+            track.clearShadowLayer();
+            track.setShader(null);
+        } else {
+            track.setColor(focused ? 0x330D1630 : 0x29FFFFFF);
+            if (!enabled) track.setAlpha(track.getAlpha() / 2);
+            c.drawRoundRect(rect, radius, radius, track);
+            ring.setStrokeWidth(Math.max(1f, Ui.px(1)));
+            ring.setColor(focused ? 0x330D1630 : 0x1FFFFFFF);
+            c.drawRoundRect(rect, radius, radius, ring);
+        }
+        knob.setShader(on ? knobOn : knobOff);
+        knob.setShadowLayer(Ui.px(2), 0, Ui.px(2), 0x4D000000);
+        knob.setAlpha(enabled ? 255 : 140);
+        c.drawCircle(kx, ky, d / 2f, knob);
+        knob.clearShadowLayer();
+        c.restoreToCount(save);
+    }
+
+    /** A line icon, {@code size} across, centred on (cx, cy), in {@code color}. */
+    private void drawIcon(Canvas c, int id, float cx, float cy, float size, int color) {
+        android.graphics.drawable.Drawable d = icons.get(id);
+        if (d == null) {
+            d = getContext().getDrawable(id);
+            if (d == null) return;
+            d = d.mutate();
+            icons.put(id, d);
+        }
+        d.setTint(color);
+        int half = Math.round(size / 2f);
+        d.setBounds(Math.round(cx) - half, Math.round(cy) - half, Math.round(cx) + half, Math.round(cy) + half);
+        d.draw(c);
+    }
+
+    /** Up and down chevrons beside a lifted row, each dim where it can't go. */
+    private void drawArrows(Canvas c, float cx, float cy, int color, boolean up, boolean down) {
+        float d = Ui.px(7), gap = Ui.px(9);
+        mark.setColor(up ? color : (color & 0x00FFFFFF) | 0x40000000);
+        c.drawLine(cx - d, cy - gap, cx, cy - gap - d, mark);
+        c.drawLine(cx, cy - gap - d, cx + d, cy - gap, mark);
+        mark.setColor(down ? color : (color & 0x00FFFFFF) | 0x40000000);
+        c.drawLine(cx - d, cy + gap, cx, cy + gap + d, mark);
+        c.drawLine(cx, cy + gap + d, cx + d, cy + gap, mark);
+    }
+
+    private boolean canMove(int i, int delta) {
+        int to = i + delta;
+        return to >= 0 && to < options.size() && options.get(to).movable()
+                && options.get(to).section.equals(options.get(i).section);
     }
 
     private void drawThumb(Canvas c, Bitmap b, float left, float top, float w, float h, boolean focused) {
