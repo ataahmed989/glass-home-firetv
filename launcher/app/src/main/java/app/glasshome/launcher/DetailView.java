@@ -9,14 +9,17 @@ import android.view.View;
 
 /**
  * Full-screen detail page for a title or a game: artwork, title, facts, and where to watch it on
- * this TV. It opens at once with what the shelf already knew and fills in when the details
- * arrive. Left/Right move between its buttons, Select opens one, Back closes it.
+ * this TV, in the hero's FirePlayer look (info pods, story and pill buttons; see {@link HeroLook}).
+ * It opens at once with what the shelf already knew and fills in when the details arrive.
+ * Left/Right move between its buttons, the focus crossfading over 140 ms; Select opens one, Back
+ * closes it.
  */
 final class DetailView extends View {
     private final FeaturePainter painter;
     private final ImageCache images;
     private final TextPaint credit = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Runnable invalidator = this::invalidate;
+    private final HeroLook.PillFocus pills = new HeroLook.PillFocus(this::invalidate);
     private PageModel.Feature feature;
     private String creditText = "";
     private int button;
@@ -37,9 +40,29 @@ final class DetailView extends View {
         boolean same = feature != null && f != null && feature.ref == f.ref;
         feature = f;
         creditText = creditLine == null ? "" : creditLine;
+        int was = button;
         if (!same) button = 0;
         button = Math.min(button, Math.max(0, f.actions.size() - 1));
+        // A new item's buttons light at once; a refresh moves the light only if its button went
+        if (!same) pills.focus(-1, false);
+        litPill(same && was != button);
         invalidate();
+    }
+
+    /** The focused button lit while the page has focus, none otherwise. */
+    private void litPill(boolean animate) {
+        pills.focus(isFocused() && feature != null && !feature.actions.isEmpty() ? button : -1, animate);
+    }
+
+    @Override
+    protected void onFocusChanged(boolean gainFocus, int direction, android.graphics.Rect previouslyFocusedRect) {
+        super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
+        litPill(true);
+    }
+
+    /** How far button {@code i} is towards its focused look, 0 to 1 (tests). */
+    float buttonFocus(int i) {
+        return pills.level(i);
     }
 
     boolean isOpen() {
@@ -62,14 +85,14 @@ final class DetailView extends View {
     void left() {
         if (button > 0) {
             button--;
-            invalidate();
+            litPill(true);
         }
     }
 
     void right() {
         if (feature != null && button < feature.actions.size() - 1) {
             button++;
-            invalidate();
+            litPill(true);
         }
     }
 
@@ -89,8 +112,7 @@ final class DetailView extends View {
             painter.drawGame(c, feature.game, away, home, Ui.px(400));
         }
         Bitmap logo = feature.logoUrl == null ? null : images.get(feature.logoUrl, Ui.px(600), true, invalidator);
-        painter.drawText(c, Ui.px(106), Ui.px(930), feature, logo, isFocused() ? button : -1, 4,
-                Ui.px(feature.game != null ? 820 : 940));
+        painter.drawDetail(c, Ui.px(106), Ui.px(930), feature, logo, pills, Ui.px(feature.game != null ? 820 : 940));
         if (!creditText.isEmpty()) c.drawText(creditText, Ui.px(1814), Ui.px(1040), credit);
     }
 }

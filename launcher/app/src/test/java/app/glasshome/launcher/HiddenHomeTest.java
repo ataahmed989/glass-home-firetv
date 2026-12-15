@@ -43,11 +43,19 @@ public class HiddenHomeTest {
         HomeActivity.playbackTrimmer = null;
     }
 
-    /** Lets {@code ms} pass, then lets the network thread answer, and its answer land. */
-    private static void pass(long ms) throws InterruptedException {
-        TestHome.advance(ms);
-        for (int i = 0; i < 8; i++) {
-            Thread.sleep(25);
+    /**
+     * Lets {@code ms} pass a second at a time, as on the TV: whatever the network thread was given in that second runs
+     * to its end, and its answer lands on the main thread, before the clock goes on. A failed fetch's next try is timed
+     * from when its failure lands, so letting the clock run on without it (a slow machine) would put every later try
+     * off, and the count would depend on how fast the tests run.
+     */
+    private static void pass(TestHome h, long ms) throws Exception {
+        java.lang.reflect.Field field = HomeActivity.class.getDeclaredField("network");
+        field.setAccessible(true);
+        java.util.concurrent.ExecutorService network = (java.util.concurrent.ExecutorService) field.get(h.activity);
+        for (long t = 0; t < ms; t += 1000) {
+            TestHome.advance(Math.min(1000, ms - t));
+            network.submit(() -> { }).get(10, java.util.concurrent.TimeUnit.SECONDS);
             TestHome.idle();
         }
     }
@@ -59,6 +67,8 @@ public class HiddenHomeTest {
     @Test
     public void weatherRetriesStopWhileHidden() throws Exception {
         TestHome h = new TestHome();
+        // Home's first fetch (made as it opened, with nothing recorded for the weather) has failed and landed
+        pass(h, 1000);
         AtomicInteger fetches = new AtomicInteger();
         Net.Fetcher recorded = Net.fetcher;
         Net.fetcher = (url, bearer) -> {
@@ -68,13 +78,13 @@ public class HiddenHomeTest {
             }
             return recorded.get(url, bearer);
         };
-        pass(5 * 60 * 1000L);
+        pass(h, 5 * 60 * 1000L);
         assertEquals("tried again soon, three times", 3, fetches.get());
-        pass(5 * 60 * 1000L);
+        pass(h, 5 * 60 * 1000L);
         assertEquals("then once in the interval", 4, fetches.get());
 
         h.controller.pause().stop();
-        for (int i = 0; i < 6; i++) pass(5 * 60 * 1000L);
+        pass(h, 30 * 60 * 1000L);
         assertEquals("none while another app is in front", 4, fetches.get());
     }
 

@@ -184,10 +184,10 @@ public class DetailsWindowTest {
         assertEquals(0, w.focusedButton());
         assertNull(w.status());
         assertEquals("Masterplan", w.item().title);
-        assertTrue(w.meta().contains("Movie"));
-        assertEquals("2026  ·  Movie  ·  1 hr 50 min", w.meta());
-        assertEquals("Action, Thriller", w.genreLine());
-        assertEquals(java.util.Arrays.asList("RATED R", "TMDB 7.1", "SOURCE tv.example.com:8080"), facts(w));
+        // The hero's info pods by the title; under the poster only what they don't say
+        assertEquals("2026  ·  [R]  ·  Action  ·  Thriller  ·  ★ 7.1  ·  1h 50m", w.podLine());
+        assertEquals(java.util.Arrays.asList("SOURCE tv.example.com:8080"), facts(w));
+        assertEquals("Resume lit as the hero's focused pill", 1f, w.buttonFocus(0), 0f);
         assertNull("a film has no episode", w.episodeLine());
         assertTrue("its card keeps focus underneath, raised for the way back", h.activity.homeRow().isFocused());
         assertEquals("m2", h.activity.homeRow().focusedCard().id);
@@ -219,9 +219,9 @@ public class DetailsWindowTest {
         toCard(h, 0);
         DetailsWindow w = details(h);
         assertArrayEquals(new String[] {"Resume", "Episodes"}, w.buttons());
-        assertEquals("1990  ·  TV Show  ·  26 Seasons", w.meta());
+        assertEquals("1990  ·  [TV-14]  ·  Crime  ·  Drama  ·  ★ 7.3  ·  26 Seasons", w.podLine());
         assertEquals("Truth matters.", w.tagline());
-        assertEquals(java.util.Arrays.asList("RATED TV-14", "TMDB 7.3", "SOURCE tv.example.com:8080"), facts(w));
+        assertEquals(java.util.Arrays.asList("SOURCE tv.example.com:8080"), facts(w));
         assertEquals("S24 E5  ·  Hard Cases", w.episodeLine());
         assertEquals("FirePlayer's own episode, its date and length", "Oct 3, 2024  ·  42 min", w.episodeFacts());
         assertEquals("FirePlayer is asked for the episodes once, as the details open", 1, FakeFirePlayer.episodeQueries);
@@ -230,6 +230,10 @@ public class DetailsWindowTest {
         // Episodes: every season, the one it was left on shown, its episode focused
         h.press(KEYCODE_DPAD_RIGHT);
         assertEquals(1, w.focusedButton());
+        // The light crossfades from Resume to Episodes over 140 ms, as on the hero
+        TestHome.advance(HeroLook.FOCUS_MS + 20);
+        assertEquals(0f, w.buttonFocus(0), 0.001f);
+        assertEquals(1f, w.buttonFocus(1), 0.001f);
         h.press(KEYCODE_DPAD_CENTER);
         assertEquals(Zone.EPISODES, h.zone());
         settle();
@@ -380,7 +384,8 @@ public class DetailsWindowTest {
         toCard(h, 0);
         DetailsWindow w = details(h);
         assertArrayEquals("no Episodes: it couldn't play one", new String[] {"Resume"}, w.buttons());
-        assertEquals("no Source", java.util.Arrays.asList("RATED TV-14", "TMDB 7.3"), facts(w));
+        assertTrue("no Source under the poster", facts(w).isEmpty());
+        assertEquals("its ratings still by the title", "1990  ·  [TV-14]  ·  Crime  ·  Drama  ·  ★ 7.3  ·  26 Seasons", w.podLine());
         assertEquals("the episode, as the entry has it", "S24 E5  ·  Hard Cases", w.episodeLine());
         assertEquals("never asked for episodes", 0, FakeFirePlayer.episodeQueries);
         h.capture("details-3-older-fireplayer.png");
@@ -440,7 +445,7 @@ public class DetailsWindowTest {
         toCard(h, 0);
         DetailsWindow w = details(h);
         assertEquals("Couldn't reach TMDB just now.", w.status());
-        assertEquals("the entry's own", "TV Show", w.meta());
+        assertEquals("the entry's own", "TV Show", w.podLine());
         assertEquals("what FirePlayer said still shows", java.util.Arrays.asList("SOURCE tv.example.com:8080"), facts(w));
         assertEquals("S24 E5  ·  Hard Cases", w.episodeLine());
         assertArrayEquals(new String[] {"Resume", "Episodes"}, w.buttons());
@@ -459,7 +464,7 @@ public class DetailsWindowTest {
         toCard(h, 1);
         DetailsWindow w = details(h);
         assertEquals("More details need a TMDB API key: add one in Home Screen settings.", w.status());
-        assertEquals("2026  ·  Movie", w.meta());
+        assertEquals("2026  ·  Movie", w.podLine());
         assertEquals(java.util.Arrays.asList("SOURCE tv.example.com:8080"), facts(w));
         h.back();
         assertEquals(Zone.HOME_ROW, h.zone());

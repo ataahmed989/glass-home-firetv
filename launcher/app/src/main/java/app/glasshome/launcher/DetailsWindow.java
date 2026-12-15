@@ -9,7 +9,6 @@ import android.graphics.Color;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.text.Layout;
@@ -28,39 +27,44 @@ import java.util.WeakHashMap;
 
 /**
  * A Continue Watching title's details, from holding Select on its card (Resume, Details, Remove): its poster, what
- * TMDB says of it (year, length or seasons, genres, tagline, rating, story), where FirePlayer plays it from, and for a
- * show the episode it was left on. The same facts FirePlayer's own details give, on the same glass card as the
- * detailed forecast. Resume plays on where it was left; for a show FirePlayer can list, Episodes opens every season
- * and episode to pick from ({@link EpisodesWindow}).
+ * TMDB says of it as the hero's info pods (year, age rating, genres, rating, length or seasons), its tagline and
+ * story, where FirePlayer plays it from, and for a show the episode it was left on. The same facts FirePlayer's own
+ * details give, on the same glass card as the detailed forecast, in the hero's FirePlayer look ({@link HeroLook}): its
+ * pods, story and pill buttons, the focused one Icy Mist + Sky Rim. Resume plays on where it was left; for a show
+ * FirePlayer can list, Episodes opens every season and episode to pick from ({@link EpisodesWindow}).
  *
  * It opens at once with what the card knew and fills in as TMDB answers (usually at once, from the day's disk cache).
  * Focus stays on the card underneath, which stays raised for the way back (see {@link GlassWindow}). Left and Right
- * move between its buttons.
+ * move between its buttons, the focus crossfading over 140 ms as on the hero.
  */
 final class DetailsWindow extends GlassWindow {
     static final String LOADING = "Loading details…";
     /** What is laid out on the card, in design px (1920 x 1080). */
     private static final float POSTER_L = 264, POSTER_T = 174, POSTER_R = 564, POSTER_B = 624;
     private static final float TEXT_L = 628, TEXT_R = 1656;
-    private static final float FACTS_TOP = 668, FACT_PITCH = 78, FACT_VALUE = 36;
+    /** The title's baseline, the info pods' top, the tagline's baseline, and where the story starts under each. */
+    private static final float TITLE_Y = 224, PODS_TOP = 248, TAGLINE_Y = 336, STORY_TOP = 308, STORY_UNDER_TAGLINE = 358;
+    /** Lines of story over an episode, and with none. */
+    private static final int STORY_LINES_CARD = 5, STORY_LINES = 10;
+    private static final float FACTS_TOP = 668, FACT_VALUE = 36;
     private static final float BUTTONS_BOTTOM = 906;
     /** How long the text and facts take to come in, once TMDB has answered. */
     private static final int FADE_MS = 180;
 
-    private final FeaturePainter painter;
+    private final HeroLook look;
+    private final HeroLook.PillFocus pills = new HeroLook.PillFocus(this::invalidate);
     private final ImageCache images;
     private final Pictures pictures = new Pictures();
     private final Runnable invalidator = this::invalidate;
     private final Paint panelFill = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint panelRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint posterRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint badgeRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint star = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path starPath = new Path();
-    private final TextPaint title, meta, genres, tagline, body, statusInk, caption, badge, rating, source, posterTitle,
-            epWhere, epName, epFacts, epStory, stillLabel, left;
+    private final TextPaint title, tagline, statusInk, caption, source, posterTitle, epWhere, epName, epFacts, epStory,
+            stillLabel, left;
     private final RectF rect = new RectF();
     private final List<PageModel.Action> actions = new ArrayList<>();
+    /** The info pods by the title: TMDB's, or until it answers (or if it can't) the entry's year and kind. */
+    private final List<HeroLook.Pod> pods = new ArrayList<>();
 
     private ContinueWatching.Item item;
     private Tmdb.About about;
@@ -73,13 +77,12 @@ final class DetailsWindow extends GlassWindow {
     private int button;
     private float fade = 1f;
     private ValueAnimator fadeAnim;
-    private StaticLayout bodyLayout, posterLayout, storyLayout;
-    private String bodyText, posterText, storyText;
-    private int bodyLines;
+    private StaticLayout posterLayout, storyLayout;
+    private String posterText, storyText;
 
     DetailsWindow(Context context, Glass glass) {
         super(context, glass);
-        painter = new FeaturePainter(context);
+        look = new HeroLook(context);
         images = ImageCache.get(context);
         panelFill.setColor(0x26000000);
         panelRim.setStyle(Paint.Style.STROKE);
@@ -88,22 +91,12 @@ final class DetailsWindow extends GlassWindow {
         posterRim.setStyle(Paint.Style.STROKE);
         posterRim.setStrokeWidth(Math.max(1f, Ui.px(1.5f)));
         posterRim.setColor(0x24FFFFFF);
-        badgeRim.setStyle(Paint.Style.STROKE);
-        badgeRim.setStrokeWidth(Math.max(1f, Ui.px(1.5f)));
-        badgeRim.setColor(0x99FFFFFF);
-        star.setColor(0xFFFFD60A);
-        title = text(context, 700, 56, 0xFFFFFFFF);
+        title = text(context, 700, 56, HeroLook.TEXT);
         title.setLetterSpacing(-0.02f);
-        meta = text(context, 500, 24, 0xCCFFFFFF);
-        genres = text(context, 500, 22, 0x8CFFFFFF);
-        tagline = text(context, 500, 26, 0xF2FFFFFF);
-        body = text(context, 400, 24, 0xD9FFFFFF);
+        tagline = text(context, 600, 26, HeroLook.TEXT);
         statusInk = text(context, 500, 24, 0x99FFFFFF);
         caption = caption(context);
-        badge = text(context, 700, 20, 0xFFFFFFFF);
-        badge.setTextAlign(Paint.Align.CENTER);
-        rating = text(context, 500, 26, 0xFFFFFFFF);
-        source = text(context, 500, 24, 0xFFFFFFFF);
+        source = text(context, 500, 24, HeroLook.TEXT);
         posterTitle = text(context, 600, 26, 0x99FFFFFF);
         epWhere = text(context, 600, 24, ACCENT);
         epName = text(context, 600, 24, 0xFFFFFFFF);
@@ -111,7 +104,7 @@ final class DetailsWindow extends GlassWindow {
         epStory = text(context, 400, 20, 0xCCFFFFFF);
         stillLabel = text(context, 600, 28, 0x80FFFFFF);
         stillLabel.setTextAlign(Paint.Align.CENTER);
-        left = text(context, 500, 21, 0x99FFFFFF);
+        left = text(context, 500, 22, 0xA6C9CDD0);
     }
 
     /** Control Center's blue, on glass; on white (a focused row) it is {@link #ACCENT_ON_WHITE}. */
@@ -151,13 +144,26 @@ final class DetailsWindow extends GlassWindow {
         actions.clear();
         actions.add(new PageModel.Action("Resume", null, false));
         if (canListEpisodes && item.episode) actions.add(new PageModel.Action("Episodes", null, true));
+        pills.focus(0, false);
+        refreshPods();
         invalidate();
+    }
+
+    private void refreshPods() {
+        pods.clear();
+        if (about != null) {
+            pods.addAll(HeroLook.pods(about));
+        } else if (item != null) {
+            if (item.year > 0) pods.add(new HeroLook.Pod(String.valueOf(item.year), HeroLook.Pod.PLAIN));
+            pods.add(new HeroLook.Pod(item.episode ? "TV Show" : "Movie", HeroLook.Pod.PLAIN));
+        }
     }
 
     /** TMDB's details: the poster, the facts and the story come in. */
     void setAbout(Tmdb.About a) {
         about = a;
         status = null;
+        refreshPods();
         reveal();
     }
 
@@ -165,6 +171,7 @@ final class DetailsWindow extends GlassWindow {
     void setStatus(String message) {
         about = null;
         status = message;
+        refreshPods();
         reveal();
     }
 
@@ -178,12 +185,18 @@ final class DetailsWindow extends GlassWindow {
     void setItem(ContinueWatching.Item fresh) {
         if (item == null || fresh == null || !item.id.equals(fresh.id)) return;
         item = fresh;
+        if (about == null) refreshPods();
         invalidate();
     }
 
     void setButton(int i) {
         button = Math.max(0, Math.min(i, actions.size() - 1));
-        invalidate();
+        pills.focus(button, isOpen());
+    }
+
+    /** How far button {@code i} is towards its focused look, 0 to 1 (tests). */
+    float buttonFocus(int i) {
+        return pills.level(i);
     }
 
     private void reveal() {
@@ -235,27 +248,27 @@ final class DetailsWindow extends GlassWindow {
         return episode != null && !episode.id.isEmpty();
     }
 
-    /** "2023  ·  Movie  ·  2 hr 5 min" with TMDB's details; until then the entry's year (if known) and kind. */
-    String meta() {
-        if (about != null) return about.facts();
-        String kind = item.episode ? "TV Show" : "Movie";
-        return item.year > 0 ? item.year + "  ·  " + kind : kind;
+    /**
+     * The info pods as a line ("2023  ·  [PG-13]  ·  Action  ·  ★ 7.3  ·  2h 5m") with TMDB's details; until then the
+     * entry's year (if known) and kind ("2023  ·  Movie").
+     */
+    String podLine() {
+        List<String> out = new ArrayList<>();
+        for (HeroLook.Pod p : pods) out.add(p.toString());
+        return String.join("  ·  ", out);
     }
 
     String tagline() {
         return about == null ? "" : about.tagline;
     }
 
-    String genreLine() {
-        return about == null ? "" : String.join(", ", about.genres);
-    }
-
-    /** The facts under the poster, each {caption, value}; one with nothing to say is left out. Empty until TMDB answered. */
+    /**
+     * The facts under the poster, each {caption, value}: where FirePlayer plays it from (its age rating and TMDB's
+     * rating are pods by the title). Empty until TMDB answered, so nothing comes in later beside it.
+     */
     List<String[]> facts() {
         List<String[]> out = new ArrayList<>();
         if (!answered || item == null) return out;
-        if (about != null && !about.ageRating.isEmpty()) out.add(new String[] {"RATED", about.ageRating});
-        if (about != null && about.rating > 0) out.add(new String[] {"TMDB", about.ratingText()});
         if (item.source != null) out.add(new String[] {"SOURCE", item.source});
         return out;
     }
@@ -295,7 +308,6 @@ final class DetailsWindow extends GlassWindow {
     /** Another app is in front: the pictures' shaders are made again when next drawn. */
     void trimMemory() {
         pictures.release();
-        painter.release();
     }
 
     // ---- Drawing ----------------------------------------------------------------------------
@@ -337,7 +349,7 @@ final class DetailsWindow extends GlassWindow {
         c.drawRoundRect(rect, r - inset, r - inset, posterRim);
     }
 
-    /** Rated, TMDB and Source under the poster, a caption over each; those without a value are left out. */
+    /** Source under the poster, its caption over it. */
     private void drawFacts(Canvas c) {
         int a = Math.round(255 * fade);
         if (a <= 0) return;
@@ -345,49 +357,16 @@ final class DetailsWindow extends GlassWindow {
         for (String[] f : facts()) {
             setAlpha(caption, 0xA6FFFFFF, a);
             c.drawText(f[0], x, y, caption);
-            float baseline = y + Ui.px(FACT_VALUE), cy = baseline - Ui.px(9);
-            switch (f[0]) {
-                case "RATED": {
-                    float w = badge.measureText(f[1]) + 2 * Ui.px(10), h = badge.getTextSize() + 2 * Ui.px(4);
-                    rect.set(x, cy - h / 2f, x + w, cy + h / 2f);
-                    badgeRim.setAlpha(Math.round(0x99 * a / 255f));
-                    c.drawRoundRect(rect, Ui.px(6), Ui.px(6), badgeRim);
-                    setAlpha(badge, 0xFFFFFFFF, a);
-                    c.drawText(f[1], rect.centerX(), centred(badge, cy), badge);
-                    break;
-                }
-                case "TMDB": {
-                    float radius = Ui.px(11);
-                    star.setAlpha(a);
-                    c.drawPath(star(x + radius, cy, radius), star);
-                    setAlpha(rating, 0xFFFFFFFF, a);
-                    c.drawText(f[1], x + 2 * radius + Ui.px(8), baseline, rating);
-                    break;
-                }
-                default:
-                    setAlpha(source, 0xFFFFFFFF, a);
-                    c.drawText(TextUtils.ellipsize(f[1], source, width, TextUtils.TruncateAt.END).toString(), x, baseline, source);
-                    break;
-            }
-            y += Ui.px(FACT_PITCH);
+            setAlpha(source, HeroLook.TEXT, a);
+            c.drawText(TextUtils.ellipsize(f[1], source, width, TextUtils.TruncateAt.END).toString(), x, y + Ui.px(FACT_VALUE), source);
+            y += Ui.px(78);
         }
     }
 
-    /** A five-pointed star, its points on a circle of {@code r} around (cx, cy). */
-    private Path star(float cx, float cy, float r) {
-        starPath.reset();
-        for (int k = 0; k < 10; k++) {
-            double angle = Math.toRadians(-90 + 36 * k);
-            float radius = k % 2 == 0 ? r : r * 0.45f;
-            float px = cx + (float) Math.cos(angle) * radius, py = cy + (float) Math.sin(angle) * radius;
-            if (k == 0) starPath.moveTo(px, py);
-            else starPath.lineTo(px, py);
-        }
-        starPath.close();
-        return starPath;
-    }
-
-    /** Title, its facts, genres, tagline and story, top-down from the top of the card; {@code card}: an episode follows. */
+    /**
+     * Title, its info pods, tagline and story, top-down from the top of the card, as the hero has them; {@code card}: an
+     * episode follows.
+     */
     private void drawText(Canvas c, boolean card) {
         float x = Ui.px(TEXT_L), w = Ui.px(TEXT_R - TEXT_L);
         String name = about != null ? about.name : item.title;
@@ -395,47 +374,30 @@ final class DetailsWindow extends GlassWindow {
         title.setTextSize(Ui.px(56));
         float tw = title.measureText(name);
         if (tw > w) title.setTextSize(Math.max(Ui.px(44), Ui.px(56) * w / tw));
-        c.drawText(TextUtils.ellipsize(name, title, w, TextUtils.TruncateAt.END).toString(), x, Ui.px(224), title);
-        c.drawText(TextUtils.ellipsize(meta(), meta, w, TextUtils.TruncateAt.END).toString(), x, Ui.px(268), meta);
+        c.drawText(TextUtils.ellipsize(name, title, w, TextUtils.TruncateAt.END).toString(), x, Ui.px(TITLE_Y), title);
+        look.drawPods(c, pods, x, Ui.px(PODS_TOP), w);
         if (about == null) {
             if (status != null) c.drawText(TextUtils.ellipsize(status, statusInk, w, TextUtils.TruncateAt.END).toString(),
-                    x, Ui.px(330) - statusInk.ascent(), statusInk);
+                    x, Ui.px(STORY_TOP) - statusInk.ascent(), statusInk);
             return;
         }
         int a = Math.round(255 * fade);
         if (a <= 0) return;
-        String g = genreLine();
-        if (!g.isEmpty()) {
-            setAlpha(genres, 0x8CFFFFFF, a);
-            c.drawText(TextUtils.ellipsize(g, genres, w, TextUtils.TruncateAt.END).toString(), x, Ui.px(302), genres);
-        }
-        float top = Ui.px(330);
+        float top = Ui.px(STORY_TOP);
         if (!about.tagline.isEmpty()) {
-            setAlpha(tagline, 0xF2FFFFFF, a);
-            c.drawText(TextUtils.ellipsize(about.tagline, tagline, w, TextUtils.TruncateAt.END).toString(), x, Ui.px(352), tagline);
-            top = Ui.px(380);
+            setAlpha(tagline, HeroLook.TEXT, a);
+            c.drawText(TextUtils.ellipsize(about.tagline, tagline, w, TextUtils.TruncateAt.END).toString(), x, Ui.px(TAGLINE_Y), tagline);
+            top = Ui.px(STORY_UNDER_TAGLINE);
         }
         // As many lines as fit above what follows: the episode, or the buttons
-        int lines = card ? 4 : 9;
-        StaticLayout layout = bodyLayout(about.overview, Math.round(w), lines);
+        StaticLayout layout = look.story(about.overview, Math.round(w), card ? STORY_LINES_CARD : STORY_LINES);
         if (layout == null) return;
-        setAlpha(body, 0xD9FFFFFF, a);
+        look.setFade(fade);
         c.save();
         c.translate(x, top);
         layout.draw(c);
         c.restore();
-    }
-
-    private StaticLayout bodyLayout(String text, int width, int lines) {
-        if (text == null || text.isEmpty()) return null;
-        if (!text.equals(bodyText) || bodyLayout == null || bodyLayout.getWidth() != width || lines != bodyLines) {
-            bodyText = text;
-            bodyLines = lines;
-            bodyLayout = StaticLayout.Builder.obtain(text, 0, text.length(), body, width).setMaxLines(lines)
-                    .setEllipsize(TextUtils.TruncateAt.END).setLineSpacing(0f, 1.25f)
-                    .setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
-        }
-        return bodyLayout;
+        look.setFade(1f);
     }
 
     /**
@@ -501,12 +463,14 @@ final class DetailsWindow extends GlassWindow {
         return true;
     }
 
-    /** Resume (and Episodes), with the time left beside them, quietly. */
+    /** Resume (and Episodes) as the hero's pill buttons, with the time left beside them, quietly. */
     private void drawButtons(Canvas c) {
         float bottom = Ui.px(BUTTONS_BOTTOM);
-        float end = painter.drawButtons(c, Ui.px(TEXT_L), bottom, actions, button);
+        float end = look.drawActions(c, Ui.px(TEXT_L), bottom, actions, pills);
         String timeLeft = item.timeLeft();
-        if (!timeLeft.isEmpty()) c.drawText(timeLeft, end + Ui.px(28), centred(left, bottom - Ui.px(32)), left);
+        if (!timeLeft.isEmpty()) {
+            c.drawText(timeLeft, end + Ui.px(HeroLook.PILL_GAP + 4), centred(left, bottom - Ui.px(HeroLook.PILL_H) / 2f), left);
+        }
     }
 
     // ---- Shared with the episodes window ----------------------------------------------------

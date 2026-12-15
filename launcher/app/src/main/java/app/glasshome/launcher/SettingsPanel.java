@@ -25,7 +25,8 @@ import java.util.List;
  * <p>It moves as FirePlayer's lists do: the white highlight glides to the next row and the list
  * glides to keep it in the middle, both critically damped and keeping their speed when the next
  * press comes mid-way. A press past either end goes round to the other; a held key stops there.
- * Rows carry FirePlayer's line icons and its blue switches; headings their own small blue icon.
+ * Headings carry FirePlayer's small blue icons, and only the Smart Stack's widgets have one of their own
+ * beside them (a row of icons all the way down was clutter); switches are FirePlayer's blue.
  *
  * <p>Rows that can be put in order (the Smart Stack's widgets) move while Select is held on one:
  * Up and Down then carry it past its neighbours, and Select (or Back) puts it down.
@@ -600,9 +601,9 @@ final class SettingsPanel extends View {
             case "SMART STACK":
                 return R.drawable.ic_sources;
             case "PRAYER TIMES":
-                return R.drawable.ic_head_moon;
+                return R.drawable.ic_sun_angle;   // the moon is its widget's, just above
             case "SPORTS":
-                return R.drawable.ic_trophy;
+                return R.drawable.ic_head_star;   // the trophy is Next Game's
             case "SOURCES":
                 return R.drawable.ic_head_list;
             case "REMOTE & CONTROL CENTER":
