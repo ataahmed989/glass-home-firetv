@@ -53,6 +53,20 @@ public class HiddenHomeTest {
     }
 
     /**
+     * The count once the fetches due have run: waits (up to 5 s of real time, for a slow machine) for it to reach
+     * {@code expected}, letting the main thread run their results, then a moment more to catch any extra.
+     */
+    private static int settled(AtomicInteger count, int expected) throws InterruptedException {
+        for (int i = 0; i < 200 && count.get() < expected; i++) {
+            Thread.sleep(25);
+            TestHome.idle();
+        }
+        Thread.sleep(50);
+        TestHome.idle();
+        return count.get();
+    }
+
+    /**
      * Offline, the weather is tried again soon (after 10 s, 30 s and 2 min), then once per interval while Home is in
      * front, and not at all behind another app.
      */
@@ -69,9 +83,9 @@ public class HiddenHomeTest {
             return recorded.get(url, bearer);
         };
         pass(5 * 60 * 1000L);
-        assertEquals("tried again soon, three times", 3, fetches.get());
+        assertEquals("tried again soon, three times", 3, settled(fetches, 3));
         pass(5 * 60 * 1000L);
-        assertEquals("then once in the interval", 4, fetches.get());
+        assertEquals("then once in the interval", 4, settled(fetches, 4));
 
         h.controller.pause().stop();
         for (int i = 0; i < 6; i++) pass(5 * 60 * 1000L);
