@@ -11,18 +11,15 @@ import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PorterDuff;
 import android.graphics.RadialGradient;
 import android.graphics.RectF;
 import android.graphics.Shader;
-import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
 
 import java.util.Arrays;
-import java.util.List;
 import java.util.Objects;
 
 /**
@@ -33,46 +30,36 @@ import java.util.Objects;
 final class FeaturePainter {
     private final Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint image = new Paint(Paint.FILTER_BITMAP_FLAG);
-    private final TextPaint label = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint title = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint meta = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint body = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint factLabel = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint factValue = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint note = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint button = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint score = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint teamName = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint teamRecord = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint status = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final Paint fill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint logoShadow = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final Path icon = new Path();
     private final RectF rect = new RectF();
     /** Every paint the text block and a game's logos and score draw with, for {@link #setFade}. */
-    private final Paint[] fading = {label, title, meta, body, factLabel, factValue, note, button, score, teamName,
-            teamRecord, status, fill, rim, logoShadow, image};
+    private final Paint[] fading = {title, meta, factLabel, factValue, note, score, teamName, teamRecord, status, fill,
+            logoShadow, image};
     private float fade = 1f;
     /** The hero's info pods, story and pill buttons, as FirePlayer draws them (see {@link #drawHero}). */
     final HeroLook look;
-    private StaticLayout bodyLayout;
-    private String bodyText;
-    private int bodyWidth, bodyLines;
 
     FeaturePainter(Context c) {
-        style(label, c, 600, 20, 0xE6FFFFFF);
-        label.setLetterSpacing(0.12f);
         style(title, c, 700, 72, 0xFFFFFFFF);
         title.setLetterSpacing(-0.02f);
         style(meta, c, 500, 24, 0xCCFFFFFF);
-        style(body, c, 400, 25, 0xDEFFFFFF);
-        style(factLabel, c, 500, 22, 0x8CFFFFFF);
-        style(factValue, c, 500, 22, 0xF2FFFFFF);
-        style(note, c, 500, 22, 0xB3FFFFFF);
-        style(button, c, 600, 23, 0xFFFFFFFF);
-        for (TextPaint t : new TextPaint[] {label, title, meta, body, factLabel, factValue, note}) {
-            t.setShadowLayer(Ui.px(10), 0, Ui.px(1), 0x99000000);
+        for (TextPaint t : new TextPaint[] {title, meta}) t.setShadowLayer(Ui.px(10), 0, Ui.px(1), 0x99000000);
+        // A detail page's facts and note: the story's colour and shadow, a step quieter (FirePlayer's source line)
+        style(factLabel, c, 500, FACT_TEXT, 0x99C9CDD0);
+        style(factValue, c, 500, FACT_TEXT, HeroLook.STORY);
+        style(note, c, 500, FACT_TEXT, 0xB3C9CDD0);
+        for (TextPaint t : new TextPaint[] {factLabel, factValue, note}) {
+            t.setShadowLayer(Ui.px(7), 0, Ui.px(2), HeroLook.STORY_SHADOW);
         }
         style(score, c, 700, 92, 0xFFFFFFFF);
         score.setTextAlign(Paint.Align.CENTER);
@@ -84,13 +71,11 @@ final class FeaturePainter {
         teamRecord.setTextAlign(Paint.Align.CENTER);
         style(status, c, 600, 26, 0xFFFFFFFF);
         status.setTextAlign(Paint.Align.CENTER);
-        rim.setStyle(Paint.Style.STROKE);
-        rim.setStrokeWidth(Math.max(1.5f, Ui.px(1.5f)));
         look = new HeroLook(c);
     }
 
     /**
-     * Fades what {@link #drawText} and {@link #drawGame} draw next, shadows included (1 is opaque).
+     * Fades what {@link #drawHero}, {@link #drawDetail} and {@link #drawGame} draw next, shadows included (1 is opaque).
      * Each paint's colour filter scales its alpha, which costs nothing extra, where fading the block
      * as a group would mean an offscreen layer.
      */
@@ -346,7 +331,55 @@ final class FeaturePainter {
             look.drawActions(c, left, bottom, f.actions, focus);
             y -= Ui.px(HeroLook.PILL_H + HeroLook.BUTTONS_GAP);
         }
-        StaticLayout story = look.story(f.body, Math.round(textWidth));
+        drawHeading(c, left, y, f, logo, textWidth, HeroLook.STORY_LINES);
+    }
+
+    /** Lines of story a detail page has room for (FirePlayer's title page shows three). */
+    static final int DETAIL_STORY_LINES = 3;
+    /** A detail page's facts ("Starring", "Director") and its note: their text, and the pitch of their lines. */
+    static final int FACT_TEXT = 24, FACT_PITCH = 36, FACTS_GAP = 12;
+
+    /**
+     * A detail page in the hero's look, from {@code bottom} (the bottom of its pill buttons) upwards: the buttons, a
+     * quiet note over them (where else it streams, or that it is being checked), who is in it and who made it, then
+     * as the hero has them three lines of story, the info pods, and the title's logo or its name. Each step down reads
+     * quieter than the one above, as on FirePlayer's title page.
+     */
+    void drawDetail(Canvas c, float left, float bottom, PageModel.Feature f, Bitmap logo, HeroLook.PillFocus focus, float textWidth) {
+        float y = bottom;
+        if (!f.actions.isEmpty()) {
+            look.drawActions(c, left, bottom, f.actions, focus);
+            y -= Ui.px(HeroLook.PILL_H + HeroLook.BUTTONS_GAP);
+        }
+        Paint.FontMetrics m = heroMetrics;
+        factValue.getFontMetrics(m);
+        float pitch = Ui.px(FACT_PITCH);
+        boolean any = false;
+        if (f.note != null && !f.note.isEmpty()) {
+            c.drawText(fitted(f.note, note, textWidth), left, y - m.descent, note);
+            y -= pitch;
+            any = true;
+        }
+        if (!f.facts.isEmpty()) {
+            if (any) y -= Ui.px(FACTS_GAP);
+            for (int i = f.facts.size() - 1; i >= 0; i--) {
+                String[] fact = f.facts.get(i);
+                String name = fact[0] + "   ";
+                float lw = factLabel.measureText(name);
+                c.drawText(name, left, y - m.descent, factLabel);
+                c.drawText(TextUtils.ellipsize(fact[1], factValue, textWidth - lw, TextUtils.TruncateAt.END).toString(),
+                        left + lw, y - m.descent, factValue);
+                y -= pitch;
+            }
+            any = true;
+        }
+        if (any) y -= Ui.px(FACTS_GAP);
+        drawHeading(c, left, y, f, logo, textWidth, DETAIL_STORY_LINES);
+    }
+
+    /** From {@code y} upwards: {@code lines} of story, the info pods (or the meta line), and the logo or the name. */
+    private void drawHeading(Canvas c, float left, float y, PageModel.Feature f, Bitmap logo, float textWidth, int lines) {
+        StaticLayout story = look.story(f.body, Math.round(textWidth), lines);
         if (story != null) {
             y -= story.getHeight();
             c.save();
@@ -422,122 +455,5 @@ final class FeaturePainter {
             fittedText = TextUtils.ellipsize(text, p, width, TextUtils.TruncateAt.END).toString();
         }
         return fittedText;
-    }
-
-    // ---- Text block -------------------------------------------------------------------------
-
-    /**
-     * Label, logo or title, meta line, overview, facts, note and buttons, from {@code bottom} (the
-     * bottom of the button row) upwards. {@code focused}: the focused button, or -1.
-     */
-    void drawText(Canvas c, float left, float bottom, PageModel.Feature f, Bitmap logo, int focused, int maxBodyLines, float textWidth) {
-        float y = bottom;
-        if (!f.actions.isEmpty()) {
-            drawButtons(c, left, bottom, f.actions, focused);
-            y -= Ui.px(64);
-        }
-        if (f.note != null && !f.note.isEmpty()) {
-            y -= f.actions.isEmpty() ? Ui.px(6) : Ui.px(30);
-            c.drawText(TextUtils.ellipsize(f.note, note, textWidth, TextUtils.TruncateAt.END).toString(), left, y, note);
-            y -= Ui.px(10);
-        }
-        if (!f.facts.isEmpty()) {
-            y -= Ui.px(30);
-            for (int i = f.facts.size() - 1; i >= 0; i--) {
-                String[] fact = f.facts.get(i);
-                float lw = factLabel.measureText(fact[0] + "   ");
-                c.drawText(fact[0], left, y, factLabel);
-                c.drawText(TextUtils.ellipsize(fact[1], factValue, textWidth - lw, TextUtils.TruncateAt.END).toString(), left + lw, y, factValue);
-                y -= Ui.px(38);
-            }
-            y += Ui.px(8);
-        }
-        StaticLayout layout = bodyLayout(f.body, Math.round(textWidth), maxBodyLines);
-        if (layout != null) {
-            y -= Ui.px(26) + layout.getHeight();
-            c.save();
-            c.translate(left, y);
-            layout.draw(c);
-            c.restore();
-        } else {
-            y -= Ui.px(10);
-        }
-        y -= Ui.px(18);
-        if (!f.meta.isEmpty()) {
-            c.drawText(TextUtils.ellipsize(f.meta, meta, textWidth, TextUtils.TruncateAt.END).toString(), left, y, meta);
-            // A title in text ("Jaguars at Ravens") hangs below its line: room for that, clear of this one
-            y -= Ui.px(logo != null ? 30 : 46);
-        }
-        if (logo != null) {
-            float maxW = Ui.px(600), maxH = Ui.px(190);
-            float s = Math.min(maxW / logo.getWidth(), maxH / logo.getHeight());
-            float lw = logo.getWidth() * s, lh = logo.getHeight() * s;
-            y -= Ui.px(8);
-            rect.set(left, y - lh, left + lw, y);
-            c.drawBitmap(logo, null, rect, image);
-            y -= lh + Ui.px(28);
-        } else {
-            // Long titles step down in size before anything is cut; a game's must clear the team logos
-            float limit = f.game != null ? textWidth : Ui.px(1100);
-            title.setTextSize(Ui.px(72));
-            float tw = title.measureText(f.title);
-            if (tw > limit) title.setTextSize(Math.max(Ui.px(50), Ui.px(72) * limit / tw));
-            Paint.FontMetrics fm = title.getFontMetrics();
-            c.drawText(TextUtils.ellipsize(f.title, title, limit, TextUtils.TruncateAt.END).toString(), left, y, title);
-            y += fm.ascent;
-            y -= Ui.px(22);
-        }
-        if (!f.label.isEmpty()) c.drawText(f.label.toUpperCase(), left, y, label);
-    }
-
-    private StaticLayout bodyLayout(String text, int width, int lines) {
-        if (text == null || text.isEmpty() || lines <= 0) return null;
-        if (!text.equals(bodyText) || width != bodyWidth || lines != bodyLines) {
-            bodyText = text;
-            bodyWidth = width;
-            bodyLines = lines;
-            bodyLayout = StaticLayout.Builder.obtain(text, 0, text.length(), body, width)
-                    .setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END)
-                    .setLineSpacing(0f, 1.22f).setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
-        }
-        return bodyLayout;
-    }
-
-    /** Pill buttons; the focused one is white with dark text, the others clear glass. Returns where the last one ends. */
-    float drawButtons(Canvas c, float left, float bottom, List<PageModel.Action> actions, int focused) {
-        float h = Ui.px(64), padX = Ui.px(30), gap = Ui.px(18), iconW = Ui.px(18), iconGap = Ui.px(14);
-        float x = left;
-        Paint.FontMetrics fm = button.getFontMetrics();
-        for (int i = 0; i < actions.size(); i++) {
-            PageModel.Action a = actions.get(i);
-            boolean f = i == focused;
-            boolean hasIcon = !a.details;
-            float w = padX + (hasIcon ? iconW + iconGap : 0) + button.measureText(a.label) + padX;
-            rect.set(x, bottom - h, x + w, bottom);
-            fill.setColor(f ? 0xF7FFFFFF : 0x2EFFFFFF);
-            if (f) fill.setShadowLayer(Ui.px(20), 0, Ui.px(8), 0x73000000);
-            c.drawRoundRect(rect, h / 2f, h / 2f, fill);
-            fill.clearShadowLayer();
-            if (!f) {
-                rim.setColor(0x4DFFFFFF);
-                c.drawRoundRect(rect, h / 2f, h / 2f, rim);
-            }
-            int ink = f ? 0xFF111317 : 0xFFFFFFFF;
-            float cy = bottom - h / 2f, tx = x + padX;
-            if (hasIcon) {
-                icon.reset();
-                icon.moveTo(tx, cy - iconW * 0.6f);
-                icon.lineTo(tx + iconW, cy);
-                icon.lineTo(tx, cy + iconW * 0.6f);
-                icon.close();
-                fill.setColor(ink);
-                c.drawPath(icon, fill);
-                tx += iconW + iconGap;
-            }
-            button.setColor(ink);
-            c.drawText(a.label, tx, cy - (fm.ascent + fm.descent) / 2f, button);
-            x += w + gap;
-        }
-        return actions.isEmpty() ? left : x - gap;
     }
 }

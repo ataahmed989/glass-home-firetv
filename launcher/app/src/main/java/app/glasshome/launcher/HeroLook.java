@@ -111,6 +111,21 @@ final class HeroLook {
         return out;
     }
 
+    /** A Continue Watching title's, as TMDB has it (its details window): as a film's or series' on the hero. */
+    static List<Pod> pods(Tmdb.About a) {
+        List<Pod> out = new ArrayList<>();
+        add(out, a.year, Pod.PLAIN);
+        add(out, a.ageRating, Pod.BADGE);
+        for (int i = 0; i < a.genres.size() && i < 2; i++) add(out, a.genres.get(i), Pod.PLAIN);
+        if (a.rating > 0) add(out, rating(a.rating), Pod.STAR);
+        if (a.series) {
+            if (a.seasons > 0) add(out, a.seasons == 1 ? "1 Season" : a.seasons + " Seasons", Pod.PLAIN);
+        } else if (a.minutes > 0) {
+            add(out, runtime(a.minutes), Pod.PLAIN);
+        }
+        return out;
+    }
+
     /** A featured title on Home: its year, series or film, two genres and its rating. */
     static List<Pod> pods(FeaturedTitles.Title t) {
         List<Pod> out = new ArrayList<>();
@@ -240,7 +255,7 @@ final class HeroLook {
     // ---- Story -------------------------------------------------------------------------------
 
     private final String[] storyText = new String[2];
-    private final int[] storyWidth = new int[2];
+    private final int[] storyWidth = new int[2], storyLines = new int[2];
     private final StaticLayout[] storyLayout = new StaticLayout[2];
     private int storyNext;
 
@@ -249,15 +264,23 @@ final class HeroLook {
      * changing draws two at once. Null when there is none.
      */
     StaticLayout story(String text, int width) {
-        if (text == null || text.isEmpty() || width <= 0) return null;
+        return story(text, width, STORY_LINES);
+    }
+
+    /** The story in its look, in {@code lines} at most (a detail page has room for more than the hero). */
+    StaticLayout story(String text, int width, int lines) {
+        if (text == null || text.isEmpty() || width <= 0 || lines <= 0) return null;
         for (int i = 0; i < storyText.length; i++) {
-            if (storyText[i] != null && storyText[i].equals(text) && storyWidth[i] == width) return storyLayout[i];
+            if (storyText[i] != null && storyText[i].equals(text) && storyWidth[i] == width && storyLines[i] == lines) {
+                return storyLayout[i];
+            }
         }
         StaticLayout l = StaticLayout.Builder.obtain(text, 0, text.length(), story, width)
-                .setMaxLines(STORY_LINES).setEllipsize(TextUtils.TruncateAt.END)
+                .setMaxLines(lines).setEllipsize(TextUtils.TruncateAt.END)
                 .setLineSpacing(Ui.px(STORY_LINE_GAP), 1f).setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
         storyText[storyNext] = text;
         storyWidth[storyNext] = width;
+        storyLines[storyNext] = lines;
         storyLayout[storyNext] = l;
         storyNext = (storyNext + 1) % storyText.length;
         return l;

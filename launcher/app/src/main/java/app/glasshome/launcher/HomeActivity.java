@@ -2615,6 +2615,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         preview.label = t.series ? "Series" : "Movie";
         preview.title = t.name;
         preview.meta = t.meta();
+        preview.pods.addAll(HeroLook.pods(t));   // as the hero had them, while the rest is fetched
         preview.body = t.overview;
         preview.imageUrl = t.backdropUrl("w1280");
         preview.note = "Checking where to watch…";
@@ -2923,17 +2924,15 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         Updater.Release known = Updater.latest;
         options.add(SettingsPanel.Option.action("UPDATES", "Glass Home " + Updater.installedName(this),
                 Updater.isNewer(this, known) ? known.name + " is ready to install"
-                        : known != null ? "Up to date: select to check again" : "Select to check for an update")
-                .icon(R.drawable.ic_head_download));
+                        : known != null ? "Up to date: select to check again" : "Select to check for an update"));
         // Only what the title doesn't already say goes under it: a state, or why a switch can't be used
-        options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", "").icon(R.drawable.ic_trash));
-        options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, "").icon(R.drawable.ic_restart));
+        options.add(SettingsPanel.Option.action("STORAGE", "Clear Cache", ""));
+        options.add(SettingsPanel.Option.action("STORAGE", RESTART_ROW, ""));
         // Movies, TV Shows and featured titles all need the key, so it comes before them
-        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this)))
-                .icon(R.drawable.ic_key));
+        options.add(SettingsPanel.Option.action(TMDB_SECTION, TMDB_ROW, tmdbStatus(tmdb, KeyShare.fireplayerTrusted(this))));
         options.add(SettingsPanel.Option.toggle("FEATURED TITLES", "Featured on streaming apps",
                 tmdb ? "" : "Needs a TMDB API key (above)",
-                tmdb, featuredTitles()).icon(R.drawable.ic_head_star));
+                tmdb, featuredTitles()));
         for (Backgrounds.Entry e : backgrounds) {
             boolean isChosen = chosen != null && e.name.equals(chosen.name);
             options.add(SettingsPanel.Option.choice("BACKGROUND", e.title, "", e.name,
@@ -2947,7 +2946,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 "", WidgetPanel.GLANCES, null,
                 WidgetPanel.GLANCES.equals(layout)));
         addStackPages(options);
-        options.add(SettingsPanel.Option.action(SPORTS_SECTION, TEAMS_ROW, teamsSummary()).icon(R.drawable.ic_trophy));
+        options.add(SettingsPanel.Option.action(SPORTS_SECTION, TEAMS_ROW, teamsSummary()));
         String sourcesLook = settings.sourcesLook();
         options.add(SettingsPanel.Option.choice("SOURCES", "Tiles",
                 "", SourcesPanel.TILES, null,
@@ -2959,32 +2958,30 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         boolean sleepAvailable = SystemControls.sleepAvailable(this);
         options.add(SettingsPanel.Option.toggle("CONTROL CENTER", "Allow Sleep",
                 sleepAvailable ? "" : "Needs the Home service, set up over ADB",
-                sleepAvailable, SystemControls.canSleep(this)).icon(R.drawable.ic_sleep));
+                sleepAvailable, SystemControls.canSleep(this)));
         options.add(SettingsPanel.Option.toggle("CONTROL CENTER", MEMORY_ROW,
-                "", true, settings.showSystemStats()).icon(R.drawable.ic_server));
+                "", true, settings.showSystemStats()));
         // Glass Home can turn its service back on itself when allowed to (see HomeServiceRecovery)
         boolean redirect = homeButtonServiceOn() || HomeServiceRecovery.allowed(this);
         options.add(SettingsPanel.Option.toggle("HOME BUTTON", "Home Button Opens Glass Home",
                 redirect ? "" : "Turned on during setup over ADB",
-                redirect, redirect && settings.homeButtonOpensGlassHome()).icon(R.drawable.ic_home_rail));
+                redirect, redirect && settings.homeButtonOpensGlassHome()));
         // Held Menu is seen by the Home service, so it needs that too (or the grant to turn it back on)
         boolean fireplayer = HomeButtonService.launchIntent(this, FirePlayer.current()) != null;
         boolean hold = fireplayer && (homeButtonServiceOn() || HomeServiceRecovery.allowed(this));
         options.add(SettingsPanel.Option.toggle("REMOTE", MENU_HOLD_ROW,
                 !fireplayer ? "FirePlayer isn't installed" : hold ? "" : "Needs the Home service, set up over ADB",
-                hold, hold && settings.menuHoldOpensFirePlayer()).icon(R.drawable.ic_head_remote));
+                hold, hold && settings.menuHoldOpensFirePlayer()));
         addFireplayerProfiles(options);
-        options.add(SettingsPanel.Option.toggle("HOME ROW", "Continue Watching on Home", "", true, settings.homeContinue())
-                .icon(R.drawable.ic_head_play));
+        options.add(SettingsPanel.Option.toggle("HOME ROW", "Continue Watching on Home", "", true, settings.homeContinue()));
         Set<String> hiddenHere = settings.hiddenApps();
         options.add(SettingsPanel.Option.action("APPS", "Hidden Apps",
                 hiddenHere.isEmpty() ? "None" : hiddenHere.size() + " hidden: select to show them again",
-                !hiddenHere.isEmpty()).icon(R.drawable.ic_eye_off));
+                !hiddenHere.isEmpty()));
         boolean arranged = !settings.appOrder().isEmpty();
         options.add(SettingsPanel.Option.action("APPS", "Original Order",
-                arranged ? "Puts the apps back in Glass Home's order" : "Hold Select on an app to move it", arranged)
-                .icon(R.drawable.ic_move_top));
-        options.add(SettingsPanel.Option.action("FIRE OS", "Amazon Apps Turned Off", cleanupSummary()).icon(R.drawable.ic_head_tv));
+                arranged ? "Puts the apps back in Glass Home's order" : "Hold Select on an app to move it", arranged));
+        options.add(SettingsPanel.Option.action("FIRE OS", "Amazon Apps Turned Off", cleanupSummary()));
         return options;
     }
 
@@ -3035,11 +3032,10 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         }
         if (!prayerOn) return;
         PrayerTimes.Method method = PrayerTimes.Method.of(settings.prayerMethod());
-        options.add(SettingsPanel.Option.action(PRAYER_SECTION, METHOD_ROW, method.full + ": select to change")
-                .icon(R.drawable.ic_sun_angle));
+        options.add(SettingsPanel.Option.action(PRAYER_SECTION, METHOD_ROW, method.full + ": select to change"));
         boolean hanafi = settings.prayerHanafi();
         options.add(SettingsPanel.Option.action(PRAYER_SECTION, ASR_ROW,
-                hanafi ? "Hanafi: select for the standard time" : "Standard: select for the Hanafi time").icon(R.drawable.ic_clock));
+                hanafi ? "Hanafi: select for the standard time" : "Standard: select for the Hanafi time"));
     }
 
     /** Settings › Sports Teams: the leagues, then their teams, over Settings. */

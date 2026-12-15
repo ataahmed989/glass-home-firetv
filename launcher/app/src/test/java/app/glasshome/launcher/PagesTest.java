@@ -226,6 +226,10 @@ public class PagesTest {
         assertEquals(Zone.PAGE_DETAIL, h.zone());
         TestHome.settleImages();
         assertNotNull(h.titleDetail.feature());
+        // In the hero's look: its info pods, and its first button lit as the hero's focused pill
+        assertFalse(h.titleDetail.feature().pods.isEmpty());
+        TestHome.advance(HeroLook.FOCUS_MS + 20);
+        assertEquals(1f, h.titleDetail.buttonFocus(0), 0.001f);
         h.capture("movies-3-detail.png");
 
         h.back();
