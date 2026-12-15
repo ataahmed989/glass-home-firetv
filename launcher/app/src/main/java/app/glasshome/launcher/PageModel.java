@@ -36,6 +36,8 @@ final class PageModel {
     /** One hero slide, or the content of a detail page. */
     static final class Feature {
         String label = "", title = "", meta = "", body = "";
+        /** The hero's info pods, from the title's or game's own facts (see {@link HeroLook}); the meta line when none. */
+        final List<HeroLook.Pod> pods = new ArrayList<>();
         String imageUrl, logoUrl;
         Sports.Game game;
         String note;                                   // e.g. "Not streaming on your apps"

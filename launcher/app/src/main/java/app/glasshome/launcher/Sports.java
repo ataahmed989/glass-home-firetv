@@ -611,6 +611,7 @@ final class Sports {
         meta.add(g.live() || g.over() ? g.when() : fullStartText(g.start));
         if (!g.networks.isEmpty()) meta.add(String.join(", ", g.networks));
         f.meta = String.join("  ·  ", meta);
+        f.pods.addAll(HeroLook.pods(g));
         List<String> body = new ArrayList<>();
         if (!g.away.record.isEmpty() && !g.home.record.isEmpty()) {
             body.add(g.away.shortName + " " + g.away.record + ",  " + g.home.shortName + " " + g.home.record);

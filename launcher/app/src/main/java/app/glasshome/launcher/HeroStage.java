@@ -30,10 +30,12 @@ final class HeroStage extends FrameLayout {
         return s != null && s.isFeatured();
     }
 
+    /** The "Open …" button takes on its focused look, or gives it up, over 140 ms (both layers while a slide fades in). */
     @Override
     protected void onFocusChanged(boolean gainFocus, int direction, Rect previouslyFocusedRect) {
         super.onFocusChanged(gainFocus, direction, previouslyFocusedRect);
-        front.setActionFocused(gainFocus);
+        front.setActionFocused(gainFocus, true);
+        if (back.getSlide() != null) back.setActionFocused(gainFocus, true);
     }
 
     HeroSlide current() {
@@ -47,8 +49,9 @@ final class HeroStage extends FrameLayout {
         front = incoming;
         front.animate().cancel();
         front.setSlide(slide);
-        front.setActionFocused(isFocused());
-        back.setActionFocused(false);
+        // The incoming slide's button is as focus has it at once (it fades in whole); the outgoing one keeps its look
+        // under it until covered, so the focused button never blinks out in between
+        front.setActionFocused(isFocused(), false);
         front.setVisibility(VISIBLE);
         front.bringToFront();
         if (fadeMs <= 0 || back.getSlide() == null) {
@@ -68,6 +71,12 @@ final class HeroStage extends FrameLayout {
     private static void hide(HeroLayer layer) {
         layer.setVisibility(INVISIBLE);
         layer.setSlide(null);
+        layer.setActionFocused(false, false);
+    }
+
+    /** How far the shown slide's "Open …" button is towards its focused look, 0 to 1 (tests). */
+    float actionFocus() {
+        return front.actionFocus();
     }
 
     /** The hidden layer's slide: null once a change has settled (tests). */

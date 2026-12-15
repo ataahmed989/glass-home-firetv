@@ -39,6 +39,8 @@ final class Tmdb {
         String logo;
         int minutes, seasons;
         String certification = "";
+        /** TMDB's score, 0 to 10; 0 when it has none. */
+        double vote;
         String cast = "", crew = "";
         String nextEpisode = "";
         /** Installed apps it streams on (subscription), and installed apps that rent or sell it. */
@@ -240,8 +242,16 @@ final class Tmdb {
             JSONObject n = named == null ? null : named.optJSONObject(i);
             genres[i] = g != null ? g.optInt(i) : n == null ? 0 : n.optInt("id");
         }
-        return new Title(r.optLong("id"), series, name, r.optString("overview", ""), backdrop, poster,
+        Title t = new Title(r.optLong("id"), series, name, r.optString("overview", ""), backdrop, poster,
                 r.optString(series ? "first_air_date" : "release_date", ""), genres);
+        t.vote = vote(r);
+        return t;
+    }
+
+    /** A response's vote_average, 0 when it has none. */
+    static double vote(JSONObject r) {
+        double v = r.optDouble("vote_average", 0);
+        return Double.isNaN(v) || v < 0 ? 0 : v;
     }
 
     private static String clean(String path) {
@@ -446,6 +456,7 @@ final class Tmdb {
 
     private static void fill(Title t, JSONObject d) {
         t.logo = pickLogo(d.optJSONObject("images"));
+        if (vote(d) > 0) t.vote = vote(d);
         if (t.series) {
             t.seasons = d.optInt("number_of_seasons");
             JSONObject ratings = d.optJSONObject("content_ratings");
@@ -570,13 +581,18 @@ final class Tmdb {
     }
 
     static String genreNames(int[] ids, boolean series, int max) {
+        return String.join(", ", genreList(ids, series, max));
+    }
+
+    /** The names of the first {@code max} genres TMDB knows of {@code ids}, in order. */
+    static List<String> genreList(int[] ids, boolean series, int max) {
         Map<Integer, String> names = series ? TV_GENRES : MOVIE_GENRES;
         List<String> out = new ArrayList<>();
-        for (int id : ids) {
-            String n = names.get(id);
+        for (int i = 0; ids != null && i < ids.length; i++) {
+            String n = names.get(ids[i]);
             if (n != null && out.size() < max) out.add(n);
         }
-        return String.join(", ", out);
+        return out;
     }
 
     static IOException noKey() {

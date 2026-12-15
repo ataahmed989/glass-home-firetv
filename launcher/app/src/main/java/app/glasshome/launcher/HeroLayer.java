@@ -8,11 +8,8 @@ import android.graphics.ComposeShader;
 import android.graphics.LinearGradient;
 import android.graphics.Matrix;
 import android.graphics.Paint;
-import android.graphics.Path;
 import android.graphics.PorterDuff;
-import android.graphics.RectF;
 import android.graphics.Shader;
-import android.text.Layout;
 import android.text.StaticLayout;
 import android.text.TextPaint;
 import android.text.TextUtils;
@@ -20,39 +17,31 @@ import android.view.View;
 
 /**
  * Draws one {@link HeroSlide} full screen: the background, and for a featured title its text in
- * the content column on the left (x 106–1415); the column to its right is reserved for the widgets.
+ * the content column on the left (x 106–1415), in FirePlayer's cinematic layout ({@link HeroLook}); the column to its
+ * right is reserved for the widgets.
  */
 final class HeroLayer extends View {
     private final Paint background = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
-    private final TextPaint label = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint title = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint meta = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint body = new TextPaint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint credit = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final TextPaint action = new TextPaint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint actionFill = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint actionRim = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Path play = new Path();
-    private final RectF rect = new RectF();
+    private final HeroLook look;
+    /** The "Open …" button's focus: its look changes over 140 ms as the hero takes or loses focus. */
+    private final HeroLook.PillFocus action = new HeroLook.PillFocus(this::invalidate);
     private HeroSlide slide;
-    private StaticLayout bodyLayout;
-    private boolean actionFocused;
+    private String titleText = "", openText = "";
+    private final Paint.FontMetrics metrics = new Paint.FontMetrics();
 
     HeroLayer(Context context) {
         super(context);
         setWillNotDraw(false);
-        style(label, context, 600, 20, 0xD9FFFFFF);
-        label.setLetterSpacing(0.14f);
         style(title, context, 650, 64, 0xFFFFFFFF);
         title.setLetterSpacing(-0.02f);
         style(meta, context, 500, 24, 0xB8FFFFFF);
-        style(body, context, 400, 25, 0xD1FFFFFF);
         style(credit, context, 400, 16, 0x73FFFFFF);
-        // A soft shadow under every line of featured text, for artwork with bright patches
-        for (TextPaint t : new TextPaint[] {label, title, meta, body}) t.setShadowLayer(Ui.px(10), 0, Ui.px(1), 0x99000000);
-        style(action, context, 600, 22, 0xFFFFFFFF);
-        actionRim.setStyle(Paint.Style.STROKE);
-        actionRim.setStrokeWidth(Math.max(1.5f, Ui.px(1.5f)));
+        // A soft shadow under the title, for artwork with bright patches (the story has FirePlayer's own)
+        for (TextPaint t : new TextPaint[] {title, meta}) t.setShadowLayer(Ui.px(10), 0, Ui.px(1), 0x99000000);
+        look = new HeroLook(context);
     }
 
     private static void style(TextPaint p, Context c, int weight, int size, int color) {
@@ -65,21 +54,23 @@ final class HeroLayer extends View {
         return slide;
     }
 
-    /** The hero's only action is the "Open …" button on featured slides; it lights up when the hero has focus. */
-    void setActionFocused(boolean focused) {
-        if (actionFocused == focused) return;
-        actionFocused = focused;
-        invalidate();
+    /**
+     * The hero's only action is the "Open …" button on featured slides; it lights up when the hero has focus, its
+     * look crossfading and the pill growing over 140 ms ({@code animate}), or at once (a slide fading in).
+     */
+    void setActionFocused(boolean focused, boolean animate) {
+        action.focus(focused ? 0 : -1, animate);
+    }
+
+    /** How far the "Open …" button is towards its focused look, 0 to 1 (tests). */
+    float actionFocus() {
+        return action.level(0);
     }
 
     void setSlide(HeroSlide s) {
         slide = s;
-        bodyLayout = null;
-        if (s != null && s.body != null && !s.body.isEmpty()) {
-            bodyLayout = StaticLayout.Builder.obtain(s.body, 0, s.body.length(), body, Ui.px(1000))
-                    .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END)
-                    .setLineSpacing(0f, 1.22f).setAlignment(Layout.Alignment.ALIGN_NORMAL).build();
-        }
+        titleText = s == null || s.title == null ? "" : TextUtils.ellipsize(s.title, title, Ui.px(1180), TextUtils.TruncateAt.END).toString();
+        openText = s == null || s.brand == null ? "" : "Open " + s.brand.name;
         invalidate();
     }
 
@@ -123,55 +114,40 @@ final class HeroLayer extends View {
         if (slide.isFeatured()) drawFeatured(canvas);
     }
 
-    /** Laid out bottom-up from y = 735 so the block always ends just above the dock. */
+    /**
+     * FirePlayer's banner, laid out bottom-up from y = 735 so the block always ends just above the dock: the "Open …"
+     * button, two lines of story over it, the info pods over those and the title on top.
+     */
     private void drawFeatured(Canvas canvas) {
         float x = Ui.px(Ui.CONTENT_LEFT);
         float y = Ui.px(Ui.CONTENT_BOTTOM);
-        float buttonRight = drawAction(canvas, x, y);
-        canvas.drawText("Images and data: TMDB", buttonRight + Ui.px(24), y - Ui.px(22), credit);
-        y -= Ui.px(56 + 30);
-        if (bodyLayout != null) {
-            y -= bodyLayout.getHeight();
+        // "▶ Open Netflix": opens the app itself (catalogue titles carry no deep link)
+        float buttonRight = look.drawPill(canvas, x, y, openText, true, action.level(0));
+        Paint.FontMetrics fm = metrics;
+        credit.getFontMetrics(fm);
+        canvas.drawText("Images and data: TMDB", buttonRight + Ui.px(24),
+                y - Ui.px(HeroLook.PILL_H) / 2f - (fm.ascent + fm.descent) / 2f, credit);
+        y -= Ui.px(HeroLook.PILL_H + HeroLook.BUTTONS_GAP);
+        StaticLayout story = look.story(slide.body, Ui.px(1000));
+        if (story != null) {
+            y -= story.getHeight();
             canvas.save();
             canvas.translate(x, y);
-            bodyLayout.draw(canvas);
+            story.draw(canvas);
             canvas.restore();
-            y -= Ui.px(18);
+            y -= Ui.px(HeroLook.STORY_GAP);
         }
-        canvas.drawText(slide.meta, x, y, meta);
-        y -= Ui.px(42);
-        canvas.drawText(TextUtils.ellipsize(slide.title, title, Ui.px(1180), TextUtils.TruncateAt.END).toString(), x, y, title);
-        y -= Ui.px(78);
-        canvas.drawText(slide.label.toUpperCase(), x, y, label);
-    }
-
-    /** "▶ Open Netflix": opens the app itself (catalogue titles carry no deep link). Returns its right edge. */
-    private float drawAction(Canvas canvas, float left, float bottom) {
-        String text = "Open " + slide.brand.name;
-        float h = Ui.px(56), padX = Ui.px(26), icon = Ui.px(16), gap = Ui.px(12);
-        float w = padX + icon + gap + action.measureText(text) + padX;
-        rect.set(left, bottom - h, left + w, bottom);
-        actionFill.setColor(actionFocused ? 0xF7FFFFFF : 0x2EFFFFFF);
-        if (actionFocused) actionFill.setShadowLayer(Ui.px(18), 0, Ui.px(8), 0x66000000);
-        else actionFill.clearShadowLayer();
-        canvas.drawRoundRect(rect, h / 2f, h / 2f, actionFill);
-        if (!actionFocused) {
-            actionRim.setColor(0x47FFFFFF);
-            canvas.drawRoundRect(rect, h / 2f, h / 2f, actionRim);
+        if (!slide.pods.isEmpty()) {
+            y -= Ui.px(HeroLook.POD_H);
+            look.drawPods(canvas, slide.pods, x, y, Ui.px(1000));
+            y -= Ui.px(HeroLook.TITLE_GAP);
+        } else if (slide.meta != null && !slide.meta.isEmpty()) {
+            Paint.FontMetrics m = metrics;
+            meta.getFontMetrics(m);
+            canvas.drawText(slide.meta, x, y - m.descent, meta);
+            y -= m.descent - m.ascent + Ui.px(HeroLook.TITLE_GAP);
         }
-        int ink = actionFocused ? 0xFF111317 : 0xFFFFFFFF;
-        float cy = bottom - h / 2f, ix = left + padX;
-        play.reset();
-        play.moveTo(ix, cy - icon * 0.6f);
-        play.lineTo(ix + icon, cy);
-        play.lineTo(ix, cy + icon * 0.6f);
-        play.close();
-        actionFill.clearShadowLayer();
-        actionFill.setColor(ink);
-        canvas.drawPath(play, actionFill);
-        action.setColor(ink);
-        Paint.FontMetrics fm = action.getFontMetrics();
-        canvas.drawText(text, ix + icon + gap, cy - (fm.ascent + fm.descent) / 2f, action);
-        return rect.right;
+        title.getFontMetrics(metrics);
+        canvas.drawText(titleText, x, y - metrics.descent, title);
     }
 }
