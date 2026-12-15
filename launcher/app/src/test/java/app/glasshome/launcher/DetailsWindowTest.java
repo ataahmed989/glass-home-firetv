@@ -384,7 +384,8 @@ public class DetailsWindowTest {
         toCard(h, 0);
         DetailsWindow w = details(h);
         assertArrayEquals("no Episodes: it couldn't play one", new String[] {"Resume"}, w.buttons());
-        assertEquals("no Source", java.util.Arrays.asList("RATED TV-14", "TMDB 7.3"), facts(w));
+        assertTrue("no Source under the poster", facts(w).isEmpty());
+        assertEquals("its ratings still by the title", "1990  ·  [TV-14]  ·  Crime  ·  Drama  ·  ★ 7.3  ·  26 Seasons", w.podLine());
         assertEquals("the episode, as the entry has it", "S24 E5  ·  Hard Cases", w.episodeLine());
         assertEquals("never asked for episodes", 0, FakeFirePlayer.episodeQueries);
         h.capture("details-3-older-fireplayer.png");
