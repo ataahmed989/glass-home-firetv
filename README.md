@@ -42,6 +42,13 @@ no ads and no sponsored rows.
   (four small squares: the date, weather, next game, sunrise and sunset), chosen in Home Screen
   settings. The stack turns only
   when asked, with Play/Pause while it has focus, and stays where it was left.
+- **Location** under Home Screen settings → Widgets controls weather, sunrise, sunset and Islamic prayer times.
+  The starting location is Centerville, Ohio. Automatic checks the approximate city using your public IP through
+  [IPWho](https://ipwho.is/) when selected and when you choose Restart Glass Home. A VPN can affect this.
+  Manual searches [Open-Meteo](https://open-meteo.com/en/docs/geocoding-api) by city or US ZIP code.
+  Try `Centerville, OH` and choose Montgomery for the original city. Saved location locks in the current place.
+  All three choices store the city, coordinates and time zone locally. Ordinary launches make no location lookup.
+  Failed lookups keep your previous choice. Prayer times work offline and use the selected calculation and Asr settings.
 - **Home Screen settings** (from the avatar): background, widgets, Sources look, Sleep, Home
   button, Hold Menu for FirePlayer, the TMDB API key, Clear Cache (Glass Home's own cache) and
   updates. The highlight and the list glide (the focused row stays in the middle), and Up or Down

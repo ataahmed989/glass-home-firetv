@@ -19,7 +19,7 @@ import java.util.Locale;
  * closes it. Everything shown comes from the same live Open-Meteo reading as the card.
  */
 final class WeatherDetail extends View {
-    private static final DateTimeFormatter UPDATED = DateTimeFormatter.ofPattern("h:mm a", Locale.US).withZone(Weather.ZONE);
+    private static final DateTimeFormatter UPDATED = DateTimeFormatter.ofPattern("h:mm a", Locale.US);
 
     private final Glass glass;
     private final Paint scrim = new Paint();
@@ -28,12 +28,14 @@ final class WeatherDetail extends View {
     private final Paint panelRim = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final TextPaint city, state, temp, condition, range, caption, value, heading, small, smallTemp, chance, footer, message;
     private final RectF rect = new RectF();
+    private HomeLocation place;
     private Weather.Data data;
     private boolean failed;
 
-    WeatherDetail(Context context, Glass glass) {
+    WeatherDetail(Context context, Glass glass, HomeLocation location) {
         super(context);
         this.glass = glass;
+        place = location;
         setFocusable(true);
         setDefaultFocusHighlightEnabled(false);
         setVisibility(GONE);
@@ -68,6 +70,11 @@ final class WeatherDetail extends View {
         return p;
     }
 
+    void setLocation(HomeLocation location) {
+        place = location;
+        setData(null, false);
+    }
+
     void setData(Weather.Data d, boolean failed) {
         this.data = d;
         this.failed = failed;
@@ -88,8 +95,11 @@ final class WeatherDetail extends View {
         glass.draw(c, rect, Ui.px(44), getLeft(), getTop(), 0f, tint);
 
         float x = left + Ui.px(64);
-        c.drawText("Centerville", x, top + Ui.px(86), city);
-        c.drawText("Ohio", x, top + Ui.px(122), state);
+        String area = place.region.isEmpty() ? place.country : place.region;
+        c.drawText(android.text.TextUtils.ellipsize(place.city, city, Ui.px(540), android.text.TextUtils.TruncateAt.END)
+                .toString(), x, top + Ui.px(86), city);
+        c.drawText(android.text.TextUtils.ellipsize(area, state, Ui.px(540), android.text.TextUtils.TruncateAt.END)
+                .toString(), x, top + Ui.px(122), state);
         if (data == null) {
             float cx = (left + right) / 2f;
             c.drawText(failed ? "Weather unavailable" : "Loading weather…", cx, (top + bottom) / 2f, message);
@@ -139,7 +149,7 @@ final class WeatherDetail extends View {
 
         boolean stale = System.currentTimeMillis() - data.fetchedAtMillis > WidgetPanel.STALE_MS;
         footer.setColor(stale ? 0xE6FFD27A : 0x8CFFFFFF);
-        c.drawText("Updated " + UPDATED.format(Instant.ofEpochMilli(data.fetchedAtMillis)) + "  ·  Open-Meteo  ·  °F",
+        c.drawText("Updated " + UPDATED.format(Instant.ofEpochMilli(data.fetchedAtMillis).atZone(place.zone)) + "  ·  Open-Meteo  ·  °F",
                 (left + right) / 2f, bottom - Ui.px(18), footer);
     }
 

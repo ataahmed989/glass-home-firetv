@@ -14,17 +14,17 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
-/** Live Centerville, OH weather from Open-Meteo (no API key), in °F and America/New_York time. */
+/** Live Open-Meteo forecast in the selected city's local time. */
 final class Weather {
-    static final ZoneId ZONE = ZoneId.of("America/New_York");
-    /** The place: Centerville, OH (the prayer times are worked out for it too). */
-    static final double LATITUDE = 39.6284, LONGITUDE = -84.1594;
-    static final String PLACE = "Centerville, OH";
-    private static final String URL = "https://api.open-meteo.com/v1/forecast?latitude=39.6284&longitude=-84.1594"
+    static String url(HomeLocation place) {
+        return "https://api.open-meteo.com/v1/forecast?latitude=" + place.latitude + "&longitude=" + place.longitude
             + "&current=temperature_2m,apparent_temperature,relative_humidity_2m,wind_speed_10m,wind_direction_10m,weather_code,is_day"
             + "&hourly=temperature_2m,weather_code,is_day,precipitation_probability"
             + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset"
-            + "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone=America%2FNew_York&forecast_days=7";
+            + "&temperature_unit=fahrenheit&wind_speed_unit=mph&timezone="
+            + android.net.Uri.encode(place.zone.getId()) + "&forecast_days=7";
+    }
+
     private static final DateTimeFormatter HOUR = DateTimeFormatter.ofPattern("h a", Locale.US);
     private static final DateTimeFormatter CLOCK = DateTimeFormatter.ofPattern("h:mm a", Locale.US);
     private static final DateTimeFormatter WEEKDAY = DateTimeFormatter.ofPattern("EEE", Locale.US);
@@ -93,13 +93,14 @@ final class Weather {
     private Weather() {}
 
     /** A fresh reading; its text is kept in {@code keep}, so a restarted Home shows it rather than "Unavailable". */
-    static Data fetch(java.io.File keep) throws Exception {
-        String text = new String(Net.get(URL, null), StandardCharsets.UTF_8);
-        Data data = parse(new JSONObject(text), System.currentTimeMillis());
+    static Data fetch(java.io.File keep, HomeLocation place) throws Exception {
+        String text = new String(Net.get(url(place), null), StandardCharsets.UTF_8);
+        JSONObject json = new JSONObject(text);
+        Data data = parse(json, System.currentTimeMillis(), place.zone);
         try {
-            java.io.File part = new java.io.File(keep.getPath() + ".part");
-            java.nio.file.Files.write(part.toPath(), text.getBytes(StandardCharsets.UTF_8));
-            if (!part.renameTo(keep)) part.delete();
+            // One bounded cache. Never relabel the previous city's forecast with a new name.
+            json.put("homeLocation", place.forecastKey());
+            Net.write(keep, json.toString().getBytes(StandardCharsets.UTF_8));
         } catch (java.io.IOException | RuntimeException ignored) {
             // shown all the same, only not kept
         }
@@ -107,11 +108,14 @@ final class Weather {
     }
 
     /** The last reading kept (with the time it was fetched), if under a day old; null otherwise. */
-    static Data kept(java.io.File keep) {
+    static Data kept(java.io.File keep, HomeLocation place) {
         long at = keep.lastModified();
         if (!keep.isFile() || System.currentTimeMillis() - at > KEPT_MS) return null;
         try {
-            return parse(new JSONObject(new String(java.nio.file.Files.readAllBytes(keep.toPath()), StandardCharsets.UTF_8)), at);
+            JSONObject json = new JSONObject(new String(java.nio.file.Files.readAllBytes(keep.toPath()), StandardCharsets.UTF_8));
+            // Pre-location builds only ever cached Centerville.
+            if (!place.forecastKey().equals(json.optString("homeLocation", HomeLocation.DEFAULT.forecastKey()))) return null;
+            return parse(json, at, place.zone);
         } catch (Exception e) {
             return null;
         }
@@ -119,7 +123,7 @@ final class Weather {
 
     private static final long KEPT_MS = 24 * 60 * 60 * 1000L;
 
-    static Data parse(JSONObject json, long now) throws Exception {
+    static Data parse(JSONObject json, long now, ZoneId zone) throws Exception {
         JSONObject current = json.getJSONObject("current");
         JSONObject daily = json.getJSONObject("daily");
         JSONObject hourly = json.getJSONObject("hourly");
@@ -129,8 +133,8 @@ final class Weather {
         JSONArray isDay = hourly.getJSONArray("is_day");
         JSONArray chances = hourly.optJSONArray("precipitation_probability");
 
-        // The next twelve whole hours after the current hour in Centerville
-        LocalDateTime hourNow = LocalDateTime.ofInstant(Instant.ofEpochMilli(now), ZONE).withMinute(0).withSecond(0).withNano(0);
+        // The next twelve whole hours after the current hour at the selected location
+        LocalDateTime hourNow = LocalDateTime.ofInstant(Instant.ofEpochMilli(now), zone).withMinute(0).withSecond(0).withNano(0);
         Hour[] next12 = new Hour[12];
         int filled = 0;
         for (int i = 0; i < times.length() && filled < next12.length; i++) {
@@ -169,6 +173,7 @@ final class Weather {
     }
 
     private static String clock(String isoLocal) {
+        if ("null".equals(isoLocal)) return "—";
         return LocalDateTime.parse(isoLocal, DateTimeFormatter.ISO_LOCAL_DATE_TIME).format(CLOCK);
     }
 

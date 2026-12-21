@@ -67,13 +67,13 @@ public class SourcesScreenshotTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);   // from Control Center to the avatar
         h.press(KEYCODE_DPAD_CENTER);
-        assertEquals("Tiles", h.panel.option(16).title);
-        assertTrue("the tiles by default", h.panel.option(16).checked);
-        assertEquals("List", h.panel.option(17).title);
-        while (h.panel.focusedIndex() < 17) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals("Tiles", h.panel.option(17).title);
+        assertTrue("the tiles by default", h.panel.option(17).checked);
+        assertEquals("List", h.panel.option(18).title);
+        while (h.panel.focusedIndex() < 18) h.press(KEYCODE_DPAD_DOWN);
         h.press(KEYCODE_DPAD_CENTER);
-        assertTrue(h.panel.option(17).checked);
-        assertFalse(h.panel.option(16).checked);
+        assertTrue(h.panel.option(18).checked);
+        assertFalse(h.panel.option(17).checked);
         TestHome.settle();
         h.capture("sources-settings.png");
         h.back();

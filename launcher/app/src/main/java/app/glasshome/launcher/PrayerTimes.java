@@ -98,18 +98,23 @@ final class PrayerTimes {
         this.hanafi = hanafi;
     }
 
-    /** The times on {@code date} (the place's own calendar day). */
+    /** The times on the local calendar day, or null if no complete schedule can be calculated. */
     Day on(LocalDate date) {
-        double jd = julian(date.getYear(), date.getMonthValue(), date.getDayOfMonth()) - lng / (15 * 24.0);
+        // Across the date line (e.g. the Chatham Islands), civil and solar dates can differ.
+        double offset = date.atTime(12, 0).atZone(zone).getOffset().getTotalSeconds() / 3600.0;
+        LocalDate solar = date.minusDays(Math.round((offset - lng / 15.0) / 24));
+        double jd = julian(solar.getYear(), solar.getMonthValue(), solar.getDayOfMonth()) - lng / (15 * 24.0);
         // First guesses (hours), refined once with the sun where each one falls
         double[] t = {5, 6, 12, 13, 18, 18, 18};
         for (int pass = 0; pass < 2; pass++) t = compute(jd, t);
         Day day = new Day(date);
-        long midnightUtc = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+        long midnightUtc = solar.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
         // Times so far are local solar hours; less the longitude they are UTC hours of that date
         double maghrib = t[5];
         double[] hours = {t[0], t[1], t[2], t[3], maghrib, method.ishaMinutes > 0 ? maghrib + method.ishaMinutes / 60.0 : t[6]};
         hours = nightFallback(hours, t);
+        // During polar day/night there may be no sunrise or sunset. Never round NaN to midnight.
+        for (double hour : hours) if (!Double.isFinite(hour)) return null;
         for (int i = 0; i < hours.length; i++) {
             double utc = hours[i] - lng / 15.0;
             long ms = midnightUtc + Math.round(utc * 3_600_000.0);
@@ -123,13 +128,15 @@ final class PrayerTimes {
     private long nextMinute = Long.MIN_VALUE;
     private Next lastNext;
 
-    /** The prayer to come after {@code nowMillis}: today's next one, or tomorrow's Fajr after Isha. */
+    /** The prayer to come after {@code nowMillis}: today's next one, tomorrow's Fajr after Isha, or null in polar conditions. */
     Next next(long nowMillis) {
         long minute = Math.floorDiv(nowMillis, 60_000L);
-        if (minute == nextMinute && lastNext != null) return lastNext;
+        if (minute == nextMinute) return lastNext;
         LocalDate today = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate();
         // The day already worked out is used again: only the sum for a new day is done
         Day d = lastNext != null && lastNext.day.date.equals(today) ? lastNext.day : on(today);
+        nextMinute = minute;
+        if (d == null) return lastNext = null;
         Next found = null;
         for (int i = 0; i < NAMES.length && found == null; i++) {
             if (i != SUNRISE && d.at[i] > nowMillis) found = new Next(i, d.at[i], d);
@@ -137,9 +144,8 @@ final class PrayerTimes {
         if (found == null) {
             LocalDate next = today.plusDays(1);
             Day tomorrow = lastNext != null && lastNext.day.date.equals(next) ? lastNext.day : on(next);
-            found = new Next(FAJR, tomorrow.at[FAJR], tomorrow);
+            if (tomorrow != null) found = new Next(FAJR, tomorrow.at[FAJR], tomorrow);
         }
-        nextMinute = minute;
         lastNext = found;
         return found;
     }
@@ -293,7 +299,8 @@ final class PrayerTimes {
 
     /** The times for Glass Home's weather place, with the method and Asr chosen in Settings. */
     static PrayerTimes forHome(HomeSettings settings) {
-        return new PrayerTimes(Weather.LATITUDE, Weather.LONGITUDE, Weather.ZONE,
+        HomeLocation place = settings.location();
+        return new PrayerTimes(place.latitude, place.longitude, place.zone,
                 Method.of(settings.prayerMethod()), settings.prayerHanafi());
     }
 

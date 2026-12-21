@@ -60,7 +60,7 @@ final class WidgetPanel extends View {
     private static final int CARD_R = 40, SQUARE = 190, GAP = 25, SQUARE_R = 38;
     /** Room around the widgets (design px), part of the view, for the focused square's growth and shadow. */
     static final int PAD = 40;
-    private static final DateTimeFormatter UPDATED = DateTimeFormatter.ofPattern("h:mm a", Locale.US).withZone(Weather.ZONE);
+    private static final DateTimeFormatter UPDATED = DateTimeFormatter.ofPattern("h:mm a", Locale.US);
 
     private final Glass glass;
     private final ImageCache images;
@@ -85,6 +85,7 @@ final class WidgetPanel extends View {
     private final HomeSettings settings;
     private final int pad = Ui.px(PAD);
 
+    private HomeLocation place;
     private Weather.Data weather;
     private boolean weatherFailed;
     private Sports.Game game;
@@ -109,6 +110,7 @@ final class WidgetPanel extends View {
         this.context = context;
         this.glass = glass;
         settings = new HomeSettings(context);
+        place = settings.location();
         images = ImageCache.get(context);
         try {
             chosen = settings.stackWidget() == null ? null : Kind.valueOf(settings.stackWidget());
@@ -154,6 +156,13 @@ final class WidgetPanel extends View {
 
     String layout() {
         return layout;
+    }
+
+    void setLocation(HomeLocation location) {
+        place = location;
+        hijriMinute = Long.MIN_VALUE;
+        setData(null);
+        setPrayer(order.contains(Kind.PRAYER) ? PrayerTimes.forHome(settings) : null);
     }
 
     void setData(Weather.Data d) {
@@ -570,9 +579,9 @@ final class WidgetPanel extends View {
     private void drawWeatherLarge(Canvas c, int w, int h) {
         float cx = w / 2f;
         text(400, 32, 0xFFFFFFFF, Paint.Align.CENTER);
-        c.drawText("Centerville", cx, Ui.px(49), t);
+        draw(c, place.city, cx, Ui.px(49), w - Ui.px(48));
         text(400, 19, 0xB3FFFFFF, Paint.Align.CENTER);
-        c.drawText("Ohio", cx, Ui.px(78), t);
+        draw(c, place.region.isEmpty() ? place.country : place.region, cx, Ui.px(78), w - Ui.px(48));
         if (weather == null) {
             if (weatherFailed) {
                 WeatherIcons.draw(c, 3, true, cx, Ui.px(178), Ui.px(64), 230);
@@ -621,14 +630,14 @@ final class WidgetPanel extends View {
         }
         boolean stale = System.currentTimeMillis() - weather.fetchedAtMillis > STALE_MS;
         text(400, 13, stale ? 0xE6FFD27A : 0x8CFFFFFF, Paint.Align.CENTER);
-        c.drawText("Updated " + UPDATED.format(Instant.ofEpochMilli(weather.fetchedAtMillis)) + "  ·  °F", cx, Ui.px(451), t);
+        c.drawText("Updated " + UPDATED.format(Instant.ofEpochMilli(weather.fetchedAtMillis).atZone(place.zone)) + "  ·  °F", cx, Ui.px(451), t);
     }
 
     /** Compact weather: place, temperature, symbol, conditions, high and low. */
     private void drawWeatherSmall(Canvas c, float s) {
         float left = Ui.px(18);
         text(500, 16, 0xF2FFFFFF, Paint.Align.LEFT);
-        c.drawText("Centerville", left, Ui.px(34), t);
+        draw(c, place.city, left, Ui.px(34), s - left - Ui.px(62));
         if (weather == null) {
             text(400, 15, 0x99FFFFFF, Paint.Align.LEFT);
             c.drawText(weatherFailed ? "Unavailable" : "Loading…", left, Ui.px(100), t);
@@ -803,6 +812,11 @@ final class WidgetPanel extends View {
         if (prayer == null) return;
         long now = Clock.now();
         PrayerTimes.Next next = prayer.next(now);
+        if (next == null) {
+            text(500, 20, 0xFFFFFFFF, Paint.Align.CENTER);
+            draw(c, "Prayer times unavailable", w / 2f, h / 2f, w - Ui.px(40));
+            return;
+        }
         java.time.ZoneId zone = prayer.zone();
         float cx = w / 2f;
         // Top-down in an even rhythm: the moon, the caption, the prayer, its time and how long until it, the times, the date
@@ -863,6 +877,11 @@ final class WidgetPanel extends View {
         if (prayer == null) return;
         long now = Clock.now();
         PrayerTimes.Next next = prayer.next(now);
+        if (next == null) {
+            text(500, 18, 0xFFFFFFFF, Paint.Align.LEFT);
+            draw(c, "Unavailable", left, Ui.px(90), s - 2 * left);
+            return;
+        }
         text(500, 32, 0xFFFFFFFF, Paint.Align.LEFT);
         draw(c, next.name(), left, Ui.px(84), s - 2 * left);
         text(600, 22, 0xFFFFFFFF, Paint.Align.LEFT);
@@ -915,7 +934,7 @@ final class WidgetPanel extends View {
     // ---- Date and sunset --------------------------------------------------------------------
 
     private void drawDateLarge(Canvas c, int w, int h) {
-        ZonedDateTime now = Clock.at(Clock.now());
+        ZonedDateTime now = Instant.ofEpochMilli(Clock.now()).atZone(place.zone);
         float cx = w / 2f;
         caps(700, 22, 0xFFFF453A, Paint.Align.CENTER);
         c.drawText(now.format(DateTimeFormatter.ofPattern("EEEE", Locale.US)).toUpperCase(), cx, Ui.px(84), t);
@@ -939,7 +958,7 @@ final class WidgetPanel extends View {
     }
 
     private void drawDateSmall(Canvas c, float s) {
-        ZonedDateTime now = Clock.at(Clock.now());
+        ZonedDateTime now = Instant.ofEpochMilli(Clock.now()).atZone(place.zone);
         float left = Ui.px(18);
         caps(700, 12, 0xFFFF453A, Paint.Align.LEFT);
         c.drawText(now.format(DateTimeFormatter.ofPattern("EEEE", Locale.US)).toUpperCase(), left, Ui.px(32), t);

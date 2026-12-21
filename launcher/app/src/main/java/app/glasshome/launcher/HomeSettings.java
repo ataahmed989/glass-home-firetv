@@ -17,6 +17,14 @@ final class HomeSettings {
         prefs = context.getSharedPreferences("home", Context.MODE_PRIVATE);
     }
 
+    HomeLocation location() {
+        return HomeLocation.decode(prefs.getString("location", null));
+    }
+
+    void setLocation(HomeLocation location) {
+        prefs.edit().putString("location", location.encode()).apply();
+    }
+
     /** "Featured on …" titles on the streaming apps: on by default, and only possible with a TMDB token. */
     boolean featuredTitles(boolean tmdbAvailable) {
         return tmdbAvailable && prefs.getBoolean("featured", true);

@@ -13,6 +13,7 @@ import android.os.Process;
  * Glass Home's process, opens a fresh Home and goes. Fire OS starts the Home service again by itself.
  */
 public final class RestartActivity extends Activity {
+    static final String EXTRA_RESTART = "app.glasshome.launcher.RESTART";
     static final String EXTRA_PID = "pid";
     /** Long enough for Glass Home to stop (its settings are written then), short enough to feel immediate. */
     static final long SETTLE_MS = 500;
@@ -24,6 +25,7 @@ public final class RestartActivity extends Activity {
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             if (pid > 0 && pid != Process.myPid()) Process.killProcess(pid);
             startActivity(new Intent(this, HomeActivity.class)
+                    .putExtra(EXTRA_RESTART, true)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK));
             finish();
             overridePendingTransition(0, 0);

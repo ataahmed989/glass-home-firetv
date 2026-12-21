@@ -105,19 +105,20 @@ public class SettingsTest {
         assertEquals("Glances", h.panel.option(10).title);
         assertTrue("Smart Stack is the default", h.panel.option(9).checked);
         // The Smart Stack's widgets, each a switch, then the teams to follow
-        assertEquals("Weather", h.panel.option(11).title);
-        assertEquals("Next Game", h.panel.option(12).title);
-        assertEquals("Date", h.panel.option(13).title);
-        assertEquals("Prayer Times", h.panel.option(14).title);
-        assertTrue(h.panel.option(11).toggle && h.panel.option(11).checked);
-        assertFalse("prayer times are off at first", h.panel.option(14).checked);
-        assertEquals(HomeActivity.TEAMS_ROW, h.panel.option(15).title);
-        assertEquals("Tiles", h.panel.option(16).title);
-        assertEquals("List", h.panel.option(17).title);
-        assertFalse("Sleep's permission is not granted here", h.panel.option(18).enabled);
+        assertEquals("Location", h.panel.option(11).title);
+        assertEquals("Weather", h.panel.option(12).title);
+        assertEquals("Next Game", h.panel.option(13).title);
+        assertEquals("Date", h.panel.option(14).title);
+        assertEquals("Prayer Times", h.panel.option(15).title);
+        assertTrue(h.panel.option(12).toggle && h.panel.option(12).checked);
+        assertFalse("prayer times are off at first", h.panel.option(15).checked);
+        assertEquals(HomeActivity.TEAMS_ROW, h.panel.option(16).title);
+        assertEquals("Tiles", h.panel.option(17).title);
+        assertEquals("List", h.panel.option(18).title);
+        assertFalse("Sleep's permission is not granted here", h.panel.option(19).enabled);
         assertTrue("Updates, first", h.panel.option(0).action);
         int last = h.panel.optionCount() - 1;
-        assertEquals(25, last);
+        assertEquals(26, last);
         h.hold(KEYCODE_DPAD_DOWN, 4000, 50);
         assertEquals("a held key stops at the last option", last, h.panel.focusedIndex());
         h.press(KEYCODE_DPAD_DOWN);
@@ -247,11 +248,11 @@ public class SettingsTest {
         h.press(KEYCODE_DPAD_UP);
         h.press(KEYCODE_DPAD_RIGHT);
         h.press(KEYCODE_DPAD_CENTER);
-        assertEquals("Home Button Opens Glass Home", h.panel.option(20).title);
-        assertTrue(h.panel.option(20).enabled);
-        assertFalse(h.panel.option(20).checked);
-        while (h.panel.focusedIndex() < 20) h.press(KEYCODE_DPAD_DOWN);
-        assertEquals(20, h.panel.focusedIndex());
+        assertEquals("Home Button Opens Glass Home", h.panel.option(21).title);
+        assertTrue(h.panel.option(21).enabled);
+        assertFalse(h.panel.option(21).checked);
+        while (h.panel.focusedIndex() < 21) h.press(KEYCODE_DPAD_DOWN);
+        assertEquals(21, h.panel.focusedIndex());
         h.press(KEYCODE_DPAD_CENTER);
 
         assertTrue(new HomeSettings(app).homeButtonOpensGlassHome());
@@ -395,7 +396,7 @@ public class SettingsTest {
         TestHome h = new TestHome();
         openSettings(h);
         assertTrue(profileRows(h).isEmpty());
-        assertEquals("no rows added for it", 25, h.panel.optionCount() - 1);
+        assertEquals("no rows added for it", 26, h.panel.optionCount() - 1);
     }
 
     @Test

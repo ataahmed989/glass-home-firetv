@@ -137,6 +137,8 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
 
     private HomeConfig config;
     private HomeSettings settings;
+    private HomeLocation location;
+    private LocationDialog locationDialog;
     private List<Backgrounds.Entry> backgrounds = new ArrayList<>();
     private Bitmap background;
     /** The background's depth mask, for the ones whose picture stands in front of the clock; else null. */
@@ -499,6 +501,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         Ui.init(screenW);
         config = HomeConfig.load(this);
         settings = new HomeSettings(this);
+        location = settings.location();
         backgrounds = Backgrounds.list(this);
         Ui.reducedMotion = config.reduceMotion || !ValueAnimator.areAnimatorsEnabled();
         if (savedInstanceState != null) {
@@ -508,6 +511,10 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         lastDockColumn = lastFocused % Ui.COLUMNS;
 
         setContentView(buildViews());
+        if (savedInstanceState == null && getIntent().getBooleanExtra(RestartActivity.EXTRA_RESTART, false)) {
+            getIntent().removeExtra(RestartActivity.EXTRA_RESTART);
+            recheckLocation();
+        }
         navSounds = new NavSounds(this);
         // Anything drawn (a key, the clock turning, the weather…) leaves Home's snapshot behind
         getWindow().getDecorView().getViewTreeObserver().addOnDrawListener(() -> snapshotDue = true);
@@ -848,7 +855,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         root.addView(tabs, tl);
 
         // Overlays, above everything else
-        detail = new WeatherDetail(this, weatherGlass);
+        detail = new WeatherDetail(this, weatherGlass, location);
         root.addView(detail, match());
         titleDetail = new DetailView(this);
         root.addView(titleDetail, match());
@@ -1365,6 +1372,41 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         prompt.invalidate();
     }
 
+    /** Only the explicit Restart Glass Home action rechecks an automatic selection. */
+    private void recheckLocation() {
+        HomeLocation original = location;
+        if (original.mode != HomeLocation.Mode.AUTOMATIC) return;
+        pagesNet.execute(() -> {
+            try {
+                HomeLocation found = HomeLocation.detect();
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing() || original != location || locationDialog != null) return;
+                    if (!original.encode().equals(found.encode())) changeLocation(found);
+                });
+            } catch (Exception e) {
+                // Keep the last good place, even when the TV restarts offline.
+                main.post(() -> {
+                    if (resumed && original == location) Toast.makeText(this,
+                            "Location unavailable. Keeping " + original.city, Toast.LENGTH_SHORT).show();
+                });
+            }
+        });
+    }
+
+    private void changeLocation(HomeLocation place) {
+        HomeLocation previous = location;
+        settings.setLocation(place);
+        location = place;
+        if (panel.isOpen()) refreshSettingsRows();
+        if (place.sameForecast(previous) && place.label().equals(previous.label())) return;
+        weather.setLocation(place);
+        detail.setLocation(place);
+        main.removeCallbacks(weatherRetry);
+        weatherRetries = 0;
+        main.removeCallbacks(weatherTick);
+        if (resumed) main.post(weatherTick);
+    }
+
     // ---- Weather ----------------------------------------------------------------------------
 
     /** A failed fetch is tried again a while later (WEATHER_RETRIES_MS): one retry waiting at most, and only while Home is in front (onResume fetches again). */
@@ -1373,18 +1415,20 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     private void refreshWeather() {
         main.removeCallbacks(weatherRetry);
         java.io.File keep = new java.io.File(getFilesDir(), "weather.json");
+        HomeLocation place = location;
         boolean none = weather.data() == null;
         network.execute(() -> {
             // Nothing shown yet (Home just started): the last reading kept, with its time, while the new one comes
-            Weather.Data kept = none ? Weather.kept(keep) : null;
+            Weather.Data kept = none ? Weather.kept(keep, place) : null;
             if (kept != null) main.post(() -> {
-                if (weather.data() != null) return;
+                if (!place.sameForecast(location) || weather.data() != null) return;
                 weather.setData(kept);
                 detail.setData(kept, false);
             });
             try {
-                Weather.Data data = Weather.fetch(keep);
+                Weather.Data data = Weather.fetch(keep, place);
                 main.post(() -> {
+                    if (!place.sameForecast(location) || isDestroyed()) return;
                     main.removeCallbacks(weatherRetry);
                     weatherRetries = 0;
                     weather.setData(data);
@@ -1392,6 +1436,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                 });
             } catch (Exception e) {
                 main.post(() -> {
+                    if (!place.sameForecast(location) || isDestroyed()) return;
                     weather.setFailed();
                     detail.setData(weather.data(), weather.hasFailed());
                     main.removeCallbacks(weatherRetry);
@@ -2946,6 +2991,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         options.add(SettingsPanel.Option.choice("WIDGETS", "Glances",
                 "", WidgetPanel.GLANCES, null,
                 WidgetPanel.GLANCES.equals(layout)));
+        options.add(SettingsPanel.Option.action("WIDGETS", "Location", location.mode.label + "  ·  " + location.label()));
         addStackPages(options);
         options.add(SettingsPanel.Option.action(SPORTS_SECTION, TEAMS_ROW, teamsSummary()));
         String sourcesLook = settings.sourcesLook();
@@ -3022,7 +3068,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
                     break;
                 case "PRAYER":
                     o = SettingsPanel.Option.toggle(STACK_SECTION, "Prayer Times",
-                            glances ? "The next prayer, in place of sunrise and sunset" : "The next prayer, for " + Weather.PLACE, true, on)
+                            glances ? "The next prayer, in place of sunrise and sunset" : "The next prayer, for " + location.label(), true, on)
                             .icon(R.drawable.ic_head_moon);
                     prayerOn = on;
                     break;
@@ -3154,6 +3200,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     }
 
     private void closeSettings() {
+        if (locationDialog != null) locationDialog.dismiss();
         if (keyWindow.isOpen()) keyWindow.close();
         if (teamsWindow.isOpen()) teamsClosed(teamsWindow.close());
         panel.animate().cancel();
@@ -3742,6 +3789,14 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
     }
 
     private void onSettingChosen(SettingsPanel.Option option) {
+        if (option.action && "WIDGETS".equals(option.section)) {
+            locationDialog = new LocationDialog(this, location, pagesNet, this::changeLocation);
+            locationDialog.setOnDismissListener(dialog -> {
+                if (locationDialog == dialog) locationDialog = null;
+            });
+            locationDialog.show();
+            return;
+        }
         if (option.action && TMDB_SECTION.equals(option.section)) {
             openKeyWindow();
             return;
@@ -4768,6 +4823,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
         cancelLinkWait();
         dropArranging();
         // Everything changes at once, under the snapshot of Home that covers the trip back (see HomeSnapshot)
+        if (locationDialog != null) locationDialog.dismiss();
         if (keyWindow.isOpen()) keyWindow.close();
         if (teamsWindow.isOpen()) teamsClosed(teamsWindow.close());
         if (panel.isOpen()) {
@@ -5127,6 +5183,7 @@ public final class HomeActivity extends Activity implements AppAdapter.Listener,
 
     @Override
     protected void onDestroy() {
+        if (locationDialog != null) locationDialog.dismiss();
         if (current == this) current = null;
         main.removeCallbacks(continueArtRetry);
         main.removeCallbacks(collect);
